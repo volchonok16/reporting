@@ -1,6 +1,8 @@
 # Глоссарий базы данных reporting
 
-Описание **всех таблиц**, **полей** и **представлений** единой PostgreSQL-базы. Имена полей одинаковы для задач из Jira, TFS, Trello и прочих систем; сырые значения источника хранятся отдельно там, где это указано.
+Описание **всех таблиц**, **полей** и **представлений** PostgreSQL-базы `reporting`. Имена полей одинаковы для задач из Jira, TFS, Trello и прочих систем; сырые значения источника хранятся отдельно там, где это указано.
+
+На том же инстансе PostgreSQL есть отдельная БД **`dogtags`** (Dogtags Manager): схема управляется alembic модуля `dogtags-manager`, не миграциями `db/migrations/*`. Пользователи `alex` и `ivan` имеют полные права и на `reporting`, и на `dogtags`. Долговечные байты артефактов — таблица `storage_blobs` (см. ниже); staging и кэш Path — volume `dogtags-scratch`. См. [docker.md](docker.md), [dogtags-manager/README.md](../dogtags-manager/README.md).
 
 **Связанные документы:** [teams.md](teams.md) · [database-overview.md](database-overview.md) · [data-dictionary.md](data-dictionary.md) · [auth-and-roles.md](auth-and-roles.md) · [admin-guide.md](admin-guide.md) · [documentation-gaps.md](documentation-gaps.md) · DDL: [../db/schema.sql](../db/schema.sql)
 
@@ -39,7 +41,7 @@
 
 Одна каноническая команда может объединять задачи из Jira и TFS. Записи в `team` создаёт ETL; правила — в `source_team_mapping` (доска, тег и т.д.).
 
-**Миграции схемы** выполняются от пользователя `reporting` (владелец таблиц), не от `alex`/`ivan`. После миграций или DDL от backend — `bash scripts/grant-db-users.sh` (права alex/ivan на все таблицы). См. [docker.md](docker.md).
+**Миграции схемы** `reporting` выполняются от пользователя `reporting` (владелец таблиц), не от `alex`/`ivan`. После миграций или DDL от backend — `bash scripts/grant-db-users.sh` (права alex/ivan на таблицы `reporting` и, если есть, `dogtags`). См. [docker.md](docker.md).
 
 ---
 
@@ -1495,6 +1497,31 @@ Seed: Низкая, Средняя, Высокая, Критическая. Ве
 | Календарь | `GET /api/planning/calendar?year=`, `PUT /api/planning/calendar` (админ) |
 
 Справочник сотрудников и экспертиз — `employee`, `employee_expertise`, `expertise_direction` (см. [teams.md](teams.md)).
+
+---
+
+## dogtags.storage_blobs — метаданные артефактов Dogtags
+
+БД **`dogtags`** (не `reporting`). Миграция alembic `0015_storage_blobs`, чанки — `0017_storage_blob_chunks`. Content-addressed хранилище вместо файлов в volume `dogtags-artifacts` (`/data/objects/...`). Ключ в метаданных (`source_assets.storage_key`, `artifacts.storage_key`) по-прежнему `objects/sha256/<2 hex>/<64 hex>`.
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `sha256` | char(64) | Hex SHA-256 содержимого (PK) |
+| `size_bytes` | bigint | Полная длина объекта |
+| `chunk_count` | int NULL | Число чанков после успешной записи (`NULL` = неполный); alembic `0018` |
+| `created_at` | timestamptz | Время первой записи |
+
+## dogtags.storage_blob_chunks — чанки байтов
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `sha256` | char(64) | FK → `storage_blobs.sha256` (CASCADE) |
+| `chunk_index` | int | Порядковый номер чанка с 0 (PK вместе с `sha256`) |
+| `content` | bytea | До 1 MiB (`BLOB_CHUNK_BYTES`); пустой blob чанков не имеет |
+
+Повторная публикация того же digest — `ON CONFLICT DO NOTHING` по метаданным; чтение/запись чанков потоковые (без целикового `bytea` в RAM). Обработчики материализуют blob во `{SCRATCH_ROOT}/blob-cache/...` для Path/DuckDB. Импорт с диска: `python -m app.storage.migrate_objects_to_db`. Переключатель: `STORAGE_BACKEND=postgres\|local`.
+
+Индексы запросов (alembic `0016_query_indexes`): lease-sweep по `processing_runs` (`state='PROCESSING'`), очередь dispatch по `QUEUED`, pending `outbox` (`published_at IS NULL`), страницы архива `intakes` (live/deleted), download evidence по `audit_events.details` (`download.attempted` / `download.response_completed`).
 
 ---
 

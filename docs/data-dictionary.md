@@ -374,6 +374,14 @@
 |---------|---------------|------------|
 | `schema_migration` | `name`, `applied_at` | Какие файлы `db/migrations/*` уже применил `ensure_startup_schema` |
 
+## dogtags (отдельная БД) — артефакты
+
+| Таблица | Ключевые поля | Назначение |
+|---------|---------------|------------|
+| `storage_blobs` | `sha256`, `size_bytes`, `chunk_count`, `created_at` | Метаданные content-addressed объектов Dogtags |
+| `storage_blob_chunks` | `sha256`, `chunk_index`, `content` | Чанки до 1 MiB; ключи в `source_assets` / `artifacts` — `objects/sha256/...` |
+| индексы `0016` | lease/outbox/archive/download evidence | Частичные индексы под recovery, dispatch, архив и audit download |
+
 ## planning_* — планирование ресурсов
 
 | Таблица | Ключевые поля | Назначение |

@@ -12,12 +12,15 @@ async function results(page: Page, options: { unsupported?: boolean; cancel?: bo
       state.names.push(suggestedName);
       if (cancel) throw new DOMException('Cancelled', 'AbortError');
       return { name: suggestedName, createWritable: async () => ({
-        write: async (blob: Blob) => {
+        write: async (data: Blob | BufferSource) => {
           if (writeError) throw new DOMException('Disk full', 'QuotaExceededError');
-          state.saved = Array.from(new Uint8Array(await blob.arrayBuffer()));
+          const bytes = data instanceof Blob
+            ? new Uint8Array(await data.arrayBuffer())
+            : new Uint8Array(data as ArrayBuffer);
+          state.saved.push(...bytes);
         },
         close: async () => { state.closed = true; },
-        abort: async () => { state.aborted = true; },
+        abort: async () => { state.aborted = true; state.saved = []; },
       }) };
     } });
   }, options);

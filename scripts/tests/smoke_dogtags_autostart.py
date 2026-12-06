@@ -104,11 +104,25 @@ with tempfile.TemporaryDirectory(prefix="dogtags-autostart-") as tmp:
     env["COMPOSE_ENV_FILE"] = str(envfile)
     config = json.loads(run(["bash","-ec",'source scripts/resolve-compose.sh prod; "${COMPOSE[@]}" config --format json'],cwd=ROOT,env=env))
     config["name"] = project
-    config["services"] = {k:v for k,v in config["services"].items() if k.startswith("dogtags-")}
-    for service in config["services"].values(): service.pop("build",None)
-    config["volumes"] = {k:{"name":project+"_"+k} for k in config["volumes"] if k.startswith("dogtags-")}
-    config["networks"] = {k:{**v,"name":project+"_"+k} for k,v in config["networks"].items() if k.startswith("dogtags-")}
-    for name, subnet in zip(config["networks"], subnets):
+    keep = {k for k in config["services"] if k.startswith("dogtags-") or k == "postgres"}
+    config["services"] = {k: v for k, v in config["services"].items() if k in keep}
+    for service in config["services"].values():
+        service.pop("build", None)
+    # Smoke stack: общая PostgreSQL Reporting + Dogtags; без публикации портов на хост.
+    if "postgres" in config["services"]:
+        config["services"]["postgres"]["ports"] = []
+        config["services"]["postgres"].setdefault("networks", {})
+    config["volumes"] = {
+        k: {"name": project + "_" + k}
+        for k in config["volumes"]
+        if k.startswith("dogtags-") or k in {"reporting_pgdata"}
+    }
+    config["networks"] = {
+        k: {**v, "name": project + "_" + k}
+        for k, v in config["networks"].items()
+        if k.startswith("dogtags-") or k == "default"
+    }
+    for name, subnet in zip([n for n in config["networks"] if n.startswith("dogtags-")], subnets):
         config["networks"][name]["ipam"] = {"config": [{"subnet": subnet}]}
     composefile = directory/"compose.json"
     composefile.write_text(json.dumps(config))
@@ -125,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix="dogtags-autostart-") as tmp:
         print("First install started; running actual API -> RabbitMQ -> worker -> CSV download...",flush=True)
         items=api("process")
         print(json.dumps({"first_install":items}),flush=True)
-        for service in ("dogtags-api","dogtags-worker","dogtags-postgres","dogtags-rabbitmq"):
+        for service in ("dogtags-api","dogtags-worker","dogtags-rabbitmq"):
             name=dc("ps","-q",service).strip()
             metadata=json.loads(run(["docker","inspect",name]))[0]
             assert not any(x.split("=",1)[0] in {"POSTGRES_PASSWORD","RABBITMQ_PASSWORD","RABBITMQ_DEFAULT_PASS"}
@@ -142,7 +156,7 @@ with tempfile.TemporaryDirectory(prefix="dogtags-autostart-") as tmp:
         print(json.dumps({"broker_outage_recovered":restored}),flush=True)
         print("PASS: first install, restart, archive preservation, wrong-password rejection, no published ports and durable queue recovery.",flush=True)
     except Exception:
-        print(dc("logs","--tail","30","dogtags-secrets","dogtags-init"), flush=True)
+        print(dc("logs","--tail","30","dogtags-secrets","dogtags-db-prepare","dogtags-init"), flush=True)
         raise
     finally:
         dc("down","-v","--remove-orphans")

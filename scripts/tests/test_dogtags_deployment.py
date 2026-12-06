@@ -59,9 +59,10 @@ class DogtagsDeploymentTests(unittest.TestCase):
                     secret_mounts = [v for v in services[name]['volumes'] if v['target'].startswith('/run/dogtags-')]
                     self.assertEqual(len(secret_mounts), 2)
                     self.assertTrue(all(v['read_only'] for v in secret_mounts))
-                self.assertEqual(services['dogtags-postgres']['environment']['POSTGRES_PASSWORD_FILE'],
-                                 '/run/dogtags-postgres/password')
+                self.assertEqual(services['dogtags-init']['environment']['POSTGRES_HOST'], 'postgres')
+                self.assertEqual(services['dogtags-db-prepare']['environment']['DOGTAGS_DB'], 'dogtags')
                 self.assertNotIn('RABBITMQ_DEFAULT_PASS', services['dogtags-rabbitmq']['environment'])
+                self.assertNotIn('dogtags-postgres', services)
 
     def test_origin_inherits_reporting_default_when_public_url_is_not_overridden(self):
         services = self.config('prod', None, public_url=None)['services']
@@ -85,7 +86,7 @@ class DogtagsDeploymentTests(unittest.TestCase):
                 baseline = self.config(mode, False)
                 config = self.config(mode, True)
                 services = config['services']
-                for name in ('dogtags-secrets', 'dogtags-postgres', 'dogtags-rabbitmq', 'dogtags-init',
+                for name in ('dogtags-secrets', 'dogtags-db-prepare', 'dogtags-rabbitmq', 'dogtags-init',
                              'dogtags-api', 'dogtags-worker', 'dogtags-dispatcher'):
                     self.assertTrue(name in services, name)
                     self.assertFalse(services[name].get('ports'), name)
@@ -96,27 +97,35 @@ class DogtagsDeploymentTests(unittest.TestCase):
                             for key in ('DOGTAGS_MANAGER_URL', 'DOGTAGS_MANAGER_ORIGIN'):
                                 value['environment'].pop(key, None)
                         candidate['networks'].pop('dogtags-gateway', None)
+                    if name == 'postgres':
+                        # Общий инстанс: Reporting postgres подключается к dogtags-private.
+                        candidate['networks'].pop('dogtags-private', None)
+                        if isinstance(candidate.get('networks'), list):
+                            candidate['networks'] = [n for n in candidate['networks'] if n != 'dogtags-private']
                     self.assertTrue(candidate == original, f'{mode}: {name} configuration changed')
                 legacy_storage = {mount['source'] for service in baseline['services'].values()
-                                  for mount in service.get('volumes', [])}
+                                  for mount in service.get('volumes', [])
+                                  if mount.get('type') == 'volume' or 'source' in mount}
                 for name, service in services.items():
                     if name.startswith('dogtags-'):
-                        storage = {mount['source'] for mount in service.get('volumes', [])}
+                        storage = {mount['source'] for mount in service.get('volumes', [])
+                                   if mount.get('type') == 'volume'}
                         self.assertTrue(storage.isdisjoint(legacy_storage), f'{mode}: {name} shares storage')
                 self.assertEqual(services['backend']['environment']['DOGTAGS_MANAGER_URL'], 'http://dogtags-api:8000')
                 self.assertEqual(services['dogtags-api']['environment']['APP_ORIGIN'], 'https://t2product.ru')
+                self.assertEqual(services['dogtags-api']['environment']['POSTGRES_HOST'], 'postgres')
                 self.assertNotIn('default', services['dogtags-api']['networks'])
                 self.assertTrue(config['networks']['dogtags-private']['internal'])
                 self.assertFalse(config['networks']['dogtags-gateway'].get('external', False))
-                self.assertEqual(set(services['dogtags-postgres']['networks']), {'dogtags-private'})
-                self.assertNotEqual(services['dogtags-postgres']['volumes'][0]['source'],
-                                    services['postgres']['volumes'][0]['source'])
+                self.assertIn('dogtags-private', services['postgres']['networks'])
                 self.assertEqual(config['name'], 'reporting-module-test')
-    def test_offline_mode_uses_bundled_dogtags_database_and_queue(self):
+
+    def test_offline_mode_uses_bundled_dogtags_queue_on_shared_postgres(self):
         services = self.config('offline', True)['services']
-        self.assertEqual(services['dogtags-postgres']['image'], 'reporting/dogtags-postgres:17')
+        self.assertEqual(services['dogtags-db-prepare']['image'], 'reporting/postgres:16-alpine')
         self.assertEqual(services['dogtags-rabbitmq']['image'], 'reporting/dogtags-rabbitmq:4.2')
         self.assertEqual(services['dogtags-api']['image'], 'reporting/dogtags-manager:reporting-v2')
+        self.assertEqual(services['dogtags-api']['environment']['POSTGRES_HOST'], 'postgres')
 
     def test_legacy_opt_out_with_dotenv_comment_keeps_reporting_available(self):
         for override in (False, True):

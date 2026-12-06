@@ -1,13 +1,21 @@
-"""Four local execution slots; OS ownership survives lease expiry and SIGSTOP.
+"""Local execution slots; OS ownership survives lease expiry and SIGSTOP.
 
 Every consumer and dispatcher must share a scratch volume with working POSIX flock.
 Reservation files deliberately survive process death until the next safe cleanup.
+Slot count follows PROCESSING_SLOTS (default 2) and must match Celery --concurrency.
 """
 import fcntl
+import os
 import shutil
 from contextlib import contextmanager
 
-PROCESSING_SLOTS = 4
+
+def processing_slots() -> int:
+    return max(1, int(os.environ.get("PROCESSING_SLOTS", "2")))
+
+
+# Imported by recovery/dispatcher/leases/tasks; tests may patch this name.
+PROCESSING_SLOTS = processing_slots()
 
 
 def _lock(stream, *, blocking=True):
@@ -33,6 +41,7 @@ All reservation accounting and orphan cleanup are serialized. An expired lease
 cannot release a live/stopped process's flock; a crashed process's scratch must
 be removed before its reservation is subtracted.
     """
+    slots = processing_slots()
     root = settings.scratch_root / "capacity"
     root.mkdir(parents=True, exist_ok=True)
     chosen, held = None, None
@@ -40,7 +49,7 @@ be removed before its reservation is subtracted.
         _lock(accounting)
         try:
             reserved, cleanup_error = 0, None
-            for index in range(PROCESSING_SLOTS):
+            for index in range(slots):
                 stream = (root / f"slot-{index}.lock").open("a+b")
                 if _lock(stream, blocking=False):
                     try:

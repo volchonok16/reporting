@@ -6,7 +6,7 @@ from kombu.exceptions import KombuError
 from sqlalchemy import select
 
 from app.models import Outbox, ProcessingRun
-from app.processing.capacity import PROCESSING_SLOTS
+from app.processing.capacity import processing_slots
 from app.processing.leases import database_now, locked_run
 from app.processing.tasks import TASK_NAME, make_celery
 
@@ -49,8 +49,9 @@ def confirm(sessions, reservation, settings, *, published):
             return False
         now = database_now(db)
         if published:
+            # Confirmed broker delivery — never schedule sweep republish.
             outbox.published_at = now
-            outbox.next_attempt_at = now + timedelta(seconds=settings.recovery_interval_seconds)
+            outbox.next_attempt_at = None
         else:
             outbox.next_attempt_at = now + timedelta(seconds=settings.retry_backoff_seconds)
         return True
@@ -84,7 +85,7 @@ def dispatch_once(sessions, settings, app=None):
 def dispatch_batch(sessions, settings, app=None):
     """A finite pass leaves time for recovery even while more work keeps arriving."""
     published = 0
-    for _ in range(PROCESSING_SLOTS):
+    for _ in range(processing_slots()):
         if not dispatch_once(sessions, settings, app):
             break
         published += 1

@@ -44,7 +44,8 @@ def read_artifacts(case_id: UUID, revision_id: UUID, request: Request,
         return {"revision_id": revision.id, "state": run.state if run else "DRAFT", "available": False,
                 "artifact_set_id": None, "manifest_hash": None, "manifest": None, "artifacts": []}
     try:
-        bundle = verify_artifact_set(db, artifact_set, request.app.state.storage)
+        # List path: metadata/manifest only — object bytes were hashed at publish.
+        bundle = verify_artifact_set(db, artifact_set, request.app.state.storage, full=False, check_objects=False)
     except StorageFailure:
         raise integrity_error() from None
     by_role = {obj.role: obj for obj in db.scalars(select(Artifact).where(

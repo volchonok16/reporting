@@ -1,6 +1,9 @@
 """Deterministic whole-file review order, computed on disk by the worker."""
-from app.domain.canonical import connection
+import os
+from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from app.domain.canonical import connection, parquet_page
 
 QUERY = """SELECT r.* EXCLUDE(page_index),
     row_number() OVER (ORDER BY coalesce(i.has_error,false) DESC,(i.issues IS NOT NULL) DESC,r.ordinal) AS page_index,
@@ -20,16 +23,41 @@ def sorted_records(records_path, issues_path, *, memory_limit='1GiB', threads=1)
             yield from batch.to_pylist()
 
 
+def _legacy_sorted_cache(records_path: Path) -> Path:
+    return Path(str(records_path) + '.errors_first.parquet')
+
+
+def _ensure_legacy_sorted_cache(records_path, issues_path, *, memory_limit, threads):
+    """Materialize once next to the blob-cache records file; reuse across page requests."""
+    cache = _legacy_sorted_cache(Path(records_path))
+    lock = Path(str(cache) + '.lock')
+    if cache.is_file() and cache.stat().st_mtime >= Path(records_path).stat().st_mtime:
+        return cache
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open('a+b') as handle:
+        try:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except OSError:
+            pass
+        if cache.is_file() and cache.stat().st_mtime >= Path(records_path).stat().st_mtime:
+            return cache
+        temporary = Path(str(cache) + f'.{os.getpid()}.tmp')
+        try:
+            with TemporaryDirectory(prefix='dogtags-review-sort-') as spill, connection(
+                    memory_limit=memory_limit, threads=threads, temp_directory=spill) as db:
+                db.read_parquet(str(records_path)).create_view('review_records')
+                db.read_parquet(str(issues_path)).create_view('review_issues')
+                db.execute(f"COPY ({QUERY} ORDER BY page_index) TO '{temporary.as_posix()}' (FORMAT PARQUET)")
+            os.replace(temporary, cache)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return cache
+
+
 def sorted_page(records_path, issues_path, *, after, limit, record_fields, memory_limit, threads):
     # Compatibility for immutable datasets published before the sorted index.
-    # DuckDB bounds memory; only one transport page is returned to the API.
-    with TemporaryDirectory(prefix='dogtags-review-sort-') as spill, connection(
-            memory_limit=memory_limit, threads=threads, temp_directory=spill) as db:
-        db.read_parquet(str(records_path)).create_view('review_records')
-        db.read_parquet(str(issues_path)).create_view('review_issues')
-        rows = db.execute(f'SELECT * FROM ({QUERY}) WHERE page_index>? ORDER BY page_index LIMIT ?',
-                          [after, limit + 1]).to_arrow_table().to_pylist()
-    for row in rows:
-        row['effective'] = {field: row.pop(field) for field in record_fields}
-        row.pop('effective_cells', None)
-    return {'items': rows[:limit], 'next_cursor': rows[limit - 1]['page_index'] if len(rows) > limit else None}
+    # Sort once into a sibling parquet, then page without re-sorting.
+    cache = _ensure_legacy_sorted_cache(records_path, issues_path, memory_limit=memory_limit, threads=threads)
+    return parquet_page(cache, 'records', memory_limit=memory_limit, threads=threads,
+                        after=after, limit=limit, record_fields=record_fields)

@@ -21,6 +21,7 @@ def loopback_host(host: str | None) -> bool:
 class Settings:
     database_url: str | URL = field(repr=False)
     storage_root: Path = Path("runtime/artifacts")
+    storage_backend: str = "postgres"
     origins: tuple[str, ...] = ("http://127.0.0.1:8000",)
     timezone: str = "Europe/Moscow"
     max_upload_bytes: int = 256 * 1024 * 1024
@@ -40,6 +41,7 @@ class Settings:
     scratch_root: Path = Path("runtime/scratch")
     scratch_min_free_bytes: int = 64 * 1024 * 1024
     scratch_reservation_bytes: int = 1024 * 1024 * 1024
+    blob_cache_max_bytes: int = 1024 * 1024 * 1024
     page_size: int = 500
     max_page_size: int = 500
     lease_seconds: float = 60
@@ -51,6 +53,8 @@ class Settings:
 
     def __post_init__(self):
         ZoneInfo(self.timezone)
+        if self.storage_backend not in {"postgres", "local"}:
+            raise ValueError("STORAGE_BACKEND must be postgres or local.")
         if self.max_upload_bytes <= 0 or self.multipart_overhead_bytes <= 0:
             raise ValueError("Upload limits must be positive.")
         if min(self.excel_max_uncompressed_bytes, self.excel_max_members, self.excel_max_cells,
@@ -60,6 +64,7 @@ class Settings:
             raise ValueError("Dataset threads must be positive.")
         if (not 1 <= self.page_size <= self.max_page_size or self.max_page_size > 1000
                 or self.scratch_min_free_bytes < 0 or self.scratch_reservation_bytes <= 0
+                or self.blob_cache_max_bytes < 0
                 or self.max_job_attempts < 1
                 or not 0 < self.heartbeat_seconds < self.lease_seconds
                 or min(self.retry_backoff_seconds, self.recovery_interval_seconds,
@@ -74,11 +79,18 @@ class Settings:
 
     @classmethod
     def from_environment(cls):
+        def secret(name: str) -> str | None:
+            if value := os.environ.get(name):
+                return value
+            if path := os.environ.get(f"{name}_FILE"):
+                return Path(path).read_text(encoding="utf-8").strip() or None
+            return None
+
         database_url = os.environ.get("DATABASE_URL")
         if not database_url:
             database_url = URL.create(
                 "postgresql+psycopg", username=os.environ.get("POSTGRES_USER", "dogtags"),
-                password=os.environ.get("POSTGRES_PASSWORD"),
+                password=secret("POSTGRES_PASSWORD"),
                 host=os.environ.get("POSTGRES_HOST", "127.0.0.1"),
                 port=int(os.environ.get("POSTGRES_PORT", "5432")),
                 database=os.environ.get("POSTGRES_DB", "dogtags"),
@@ -88,19 +100,22 @@ class Settings:
             os.environ.get("DEV_ORIGIN"),
         )))
         broker_url = os.environ.get("BROKER_URL")
-        if not broker_url and os.environ.get("RABBITMQ_PASSWORD"):
+        rabbit_password = secret("RABBITMQ_PASSWORD")
+        if not broker_url and rabbit_password:
             from urllib.parse import quote
             broker_url = ("amqp://" + quote(os.environ.get("RABBITMQ_USER", "guest"), safe="") + ":"
-                          + quote(os.environ["RABBITMQ_PASSWORD"], safe="") + "@"
+                          + quote(rabbit_password, safe="") + "@"
                           + os.environ.get("RABBITMQ_HOST", "127.0.0.1") + ":"
                           + os.environ.get("RABBITMQ_PORT", "5672") + "//")
         return cls(database_url=database_url, origins=origins,
                    storage_root=Path(os.environ.get("STORAGE_ROOT", "runtime/artifacts")),
+                   storage_backend=os.environ.get("STORAGE_BACKEND", "postgres").strip().lower(),
                    broker_url=broker_url,
                    processing_queue=os.environ.get("PROCESSING_QUEUE", "dogtags.processing"),
                    scratch_root=Path(os.environ.get("SCRATCH_ROOT", "runtime/scratch")),
                    scratch_min_free_bytes=int(os.environ.get("SCRATCH_MIN_FREE_BYTES", str(64 * 1024 * 1024))),
                    scratch_reservation_bytes=int(os.environ.get("SCRATCH_RESERVATION_BYTES", str(1024**3))),
+                   blob_cache_max_bytes=int(os.environ.get("BLOB_CACHE_MAX_BYTES", str(1024**3))),
                    page_size=int(os.environ.get("PAGE_SIZE", "500")),
                    max_page_size=int(os.environ.get("MAX_PAGE_SIZE", "500")),
                    lease_seconds=float(os.environ.get("LEASE_SECONDS", "60")),

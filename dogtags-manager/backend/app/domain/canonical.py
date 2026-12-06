@@ -29,11 +29,22 @@ ISSUE_SCHEMA = pa.schema([("record_id", pa.string()), ("ordinal", pa.int64()), (
                          ("code", pa.string()), ("message", pa.string()), ("scope", pa.string())])
 
 
-def connection(path=":memory:", *, memory_limit="1GiB", threads=1, temp_directory=None):
+def connection(path=":memory:", *, memory_limit="1GiB", threads=1, temp_directory=None,
+               max_temp_directory_size=None):
+    """Worker DuckDB handle. Outputs use explicit ORDER BY — insertion order is not preserved."""
     options = {"memory_limit": memory_limit, "threads": str(threads)}
     if temp_directory:
         options["temp_directory"] = str(temp_directory)
-    return duckdb.connect(str(path), config=options)
+    db = duckdb.connect(str(path), config=options)
+    db.execute("SET preserve_insertion_order=false")
+    if temp_directory is not None:
+        limit = max_temp_directory_size
+        if limit is None:
+            limit = int(os.environ.get("SCRATCH_RESERVATION_BYTES", str(1024 ** 3)))
+        if isinstance(limit, int):
+            limit = f"{max(1, limit)}B"
+        db.execute(f"SET max_temp_directory_size='{limit}'")
+    return db
 
 
 def sql_path(path):
@@ -201,11 +212,12 @@ def build_dataset(path, encoding, source_asset_id, output_directory, profile_sna
     with connection(work_path, memory_limit=memory_limit, threads=threads,
                     temp_directory=directory / ".spill") as db:
         install_exclusions(db, excluded)
-        db.execute("CREATE TABLE effective AS SELECT * FROM read_parquet(?)", [str(directory / "effective.parquet")])
-        db.execute("ALTER TABLE effective ADD COLUMN SPREADING VARCHAR")
-        db.execute("ALTER TABLE effective ADD COLUMN INTERNAL_OPERATOR_NAME VARCHAR")
-        db.execute("UPDATE effective SET SPREADING=?, INTERNAL_OPERATOR_NAME=?",
-                   [profile["SPREADING"], profile["INTERNAL_OPERATOR_NAME"]])
+        # One pass materialize — avoid CREATE + ALTER + full-table UPDATE peak.
+        db.execute(
+            "CREATE TABLE effective AS SELECT *, ?::VARCHAR AS SPREADING, ?::VARCHAR AS INTERNAL_OPERATOR_NAME "
+            "FROM read_parquet(?)",
+            [profile["SPREADING"], profile["INTERNAL_OPERATOR_NAME"], str(directory / "effective.parquet")],
+        )
         db.execute("CREATE TABLE issues AS SELECT * FROM read_parquet(?)", [str(directory / "issues.parquet")])
         if active_ordinals is not None:
             db.read_parquet(str(active_ordinals)).create_view('retry_eligible')

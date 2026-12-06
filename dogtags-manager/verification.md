@@ -7,10 +7,10 @@
 ```bash
 source scripts/resolve-compose.sh offline-tunnel
 "${COMPOSE[@]}" ps -a
-"${COMPOSE[@]}" logs --tail 100 dogtags-secrets dogtags-init dogtags-api dogtags-worker dogtags-dispatcher
+"${COMPOSE[@]}" logs --tail 100 dogtags-secrets dogtags-db-prepare dogtags-init dogtags-api dogtags-worker dogtags-dispatcher
 ```
 
-`dogtags-secrets` и `dogtags-init` должны завершиться с кодом 0; API, PostgreSQL и RabbitMQ — быть healthy. Worker и dispatcher должны работать. Backend, frontend, Voice, Симметрика, PostgreSQL Reporting и MinIO также должны быть запущены.
+`dogtags-secrets`, `dogtags-db-prepare` и `dogtags-init` должны завершиться с кодом 0; API и RabbitMQ — быть healthy. Worker и dispatcher должны работать. Backend, frontend, Voice, Симметрика, PostgreSQL Reporting (включая БД `dogtags`) и MinIO также должны быть запущены.
 
 При новой установке не задавайте четыре прежние переменные Dogtags. Проверьте наследование адреса из APP_PUBLIC_URL, автоматическое создание секретов и доступ к прежнему архиву после повторного запуска. Содержимое секретов не должно выводиться в журнал.
 
@@ -23,7 +23,7 @@ source scripts/resolve-compose.sh offline-tunnel
 "${COMPOSE[@]}" ps
 ```
 
-У сервисов `dogtags-*` не должно быть опубликованных host-портов. База данных, очередь и volumes Dogtags должны отличаться от ресурсов Reporting, Voice и Симметрики. Только Reporting backend и API Dogtags используют gateway-сеть; private-сеть предназначена для компонентов Dogtags. Остальные сервисы не должны зависеть от успешного старта API Dogtags.
+У сервисов `dogtags-*` не должно быть опубликованных host-портов. Очередь и volumes артефактов Dogtags отделены от Voice/Симметрики. Схема и данные Dogtags живут в **отдельной БД `dogtags`** на общем PostgreSQL Reporting (не в БД `reporting`). Только Reporting backend и API Dogtags используют gateway-сеть; private-сеть — для компонентов Dogtags и доступа к postgres. Остальные сервисы не должны зависеть от успешного старта API Dogtags.
 
 В образе Reporting backend остаются зависимости Reporting и Carousel. Backend Dogtags запускается своим образом: одинаковые имена Python-пакетов и таблиц не означают общий процесс или общую базу данных.
 

@@ -39,6 +39,6 @@ export default function DogtagsManager() {
   if (connection.status === 'loading') return <div className="voice-embed voice-embed-status" role="status"><p>Подключаем Dogtags Manager…</p></div>
   return <div className="voice-embed dogtags-embed">
     <iframe ref={frame} className="voice-embed-frame" title="Dogtags Manager"
-      src="/dogtags-manager/" allow="clipboard-read; clipboard-write" />
+      src="/dogtags-manager/?v=20261206-selected" allow="clipboard-read; clipboard-write" />
   </div>
 }

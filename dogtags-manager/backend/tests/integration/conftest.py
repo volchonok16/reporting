@@ -58,6 +58,8 @@ def backend(tmp_path):
             configuration.attributes["connection"] = connection
             command.upgrade(configuration, "head")
         settings = Settings(database_url=url, storage_root=tmp_path / "storage",
+                            scratch_root=tmp_path / "scratch",
+                            storage_backend="local",
                             local_access=False,
                             origins=(ORIGIN, "http://127.0.0.1:5173"), max_upload_bytes=1024,
                             multipart_overhead_bytes=1024)

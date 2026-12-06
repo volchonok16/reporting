@@ -1,6 +1,7 @@
 import { saveBlob, sourceFilename } from './downloads';
 import { dogtagsApiPath, reportingHeaders } from '../reporting';
 import type { components } from './schema';
+import { Sha256 } from './sha256';
 
 export type Api = components['schemas'];
 export type Revision = Api['RevisionState'];
@@ -87,10 +88,12 @@ export function readSession() {
 
 export const api = {
   downloadSource: async (caseId: string, sourceId: string, filename = 'source.csv') => {
-    const result = await responseWithin(`/api/cases/${caseId}/sources/${sourceId}/raw`, undefined, TRANSFER_TIMEOUT_MS, async response => ({
-      blob: await response.blob(), filename: sourceFilename(response.headers.get('Content-Disposition'), filename),
-    }));
-    saveBlob(result.blob, result.filename);
+    await responseWithin(`/api/cases/${caseId}/sources/${sourceId}/raw`, undefined, TRANSFER_TIMEOUT_MS, async response => {
+      const name = sourceFilename(response.headers.get('Content-Disposition'), filename);
+      // Stream once into chunks (no second arrayBuffer copy); browser download still needs a Blob.
+      const { chunks } = await streamBody(response);
+      saveBlob(new Blob(chunks as BlobPart[]), name);
+    });
   },
   processingSettings: () => request<Api['ProcessingSettingsState']>('/api/processing-settings'),
   writeMnemonic: (csrf: string, body: Api['MnemonicWriteBody']) => post<Api['ProcessingSettingsState']>('/api/dictionary/mnemonics', csrf, body),
@@ -173,24 +176,63 @@ export const api = {
         throw new ApiFailure(0, 'save_location_failed', 'Не удалось открыть выбор места сохранения. Попробуйте ещё раз или используйте обычное скачивание.');
       }
     }
-    const blob = await responseWithin(`${revisionPath(c, r)}/artifacts/${artifact.id}/download${query({ expected_revision_id: r, manifest_hash: manifestHash })}`,
-      undefined, TRANSFER_TIMEOUT_MS, response => response.blob());
-    if (blob.size !== artifact.size_bytes) throw new ApiFailure(0, 'download_incomplete', 'Получен неполный файл. Сохранение не подтверждено.');
-    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))].map(v => v.toString(16).padStart(2, '0')).join('');
-    if (hash !== artifact.sha256) throw new ApiFailure(0, 'download_hash_mismatch', 'Хеш полученного файла не совпадает с показанным комплектом.');
-    if (file) {
-      let writable: FileSystemWritableFileStream | undefined;
+    const path = `${revisionPath(c, r)}/artifacts/${artifact.id}/download${query({ expected_revision_id: r, manifest_hash: manifestHash })}`;
+    // Prefer streaming to disk whenever the picker is available — even for the plain Download button.
+    if (!file && canChooseDownloadLocation() && artifact.size_bytes >= 8 * 1024 * 1024) {
       try {
-        writable = await file.createWritable();
-        await writable.write(blob);
-        await writable.close();
-      } catch {
-        await writable?.abort().catch(() => {});
-        throw new ApiFailure(0, 'file_save_failed', 'Не удалось сохранить файл в выбранном месте. Проверьте доступ к папке и свободное место.');
+        file = await (window as SavePickerWindow).showSaveFilePicker!({
+          id: 'dogtags-results', suggestedName: artifact.download_filename,
+          types: artifact.role === 'ZIP'
+            ? [{ description: 'ZIP-архив', accept: { 'application/zip': ['.zip'] } }]
+            : [{ description: 'CSV-файл', accept: { 'text/csv': ['.csv'] } }],
+        });
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return { status: 'cancelled' as const, filename: artifact.download_filename };
+        file = undefined;
       }
-      return { status: 'saved' as const, filename: file.name };
     }
+    if (file) {
+      return responseWithin(path, undefined, TRANSFER_TIMEOUT_MS, async response => {
+        let writable: FileSystemWritableFileStream | undefined;
+        try {
+          writable = await file.createWritable();
+          const { size, hash } = await streamBody(response, chunk => writable!.write(new Uint8Array(chunk)));
+          if (size !== artifact.size_bytes) throw new ApiFailure(0, 'download_incomplete', 'Получен неполный файл. Сохранение не подтверждено.');
+          if (hash !== artifact.sha256) throw new ApiFailure(0, 'download_hash_mismatch', 'Хеш полученного файла не совпадает с показанным комплектом.');
+          await writable.close();
+          writable = undefined;
+          return { status: 'saved' as const, filename: file.name };
+        } catch (error) {
+          await writable?.abort().catch(() => {});
+          if (error instanceof ApiFailure) throw error;
+          throw new ApiFailure(0, 'file_save_failed', 'Не удалось сохранить файл в выбранном месте. Проверьте доступ к папке и свободное место.');
+        }
+      });
+    }
+    const blob = await responseWithin(path, undefined, TRANSFER_TIMEOUT_MS, async response => {
+      const { size, hash, chunks } = await streamBody(response);
+      if (size !== artifact.size_bytes) throw new ApiFailure(0, 'download_incomplete', 'Получен неполный файл. Сохранение не подтверждено.');
+      if (hash !== artifact.sha256) throw new ApiFailure(0, 'download_hash_mismatch', 'Хеш полученного файла не совпадает с показанным комплектом.');
+      return new Blob(chunks as BlobPart[]);
+    });
     saveBlob(blob, artifact.download_filename);
     return { status: 'downloaded' as const, filename: artifact.download_filename };
   },
 };
+
+async function streamBody(response: Response, onChunk?: (chunk: Uint8Array) => Promise<void>) {
+  if (!response.body) throw new ApiFailure(0, 'download_incomplete', 'Получен неполный файл. Сохранение не подтверждено.');
+  const reader = response.body.getReader();
+  const hasher = new Sha256();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    hasher.update(value);
+    size += value.byteLength;
+    if (onChunk) await onChunk(value);
+    else chunks.push(value);
+  }
+  return { size, hash: hasher.digestHex(), chunks };
+}

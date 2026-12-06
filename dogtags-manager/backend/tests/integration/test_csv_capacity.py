@@ -58,7 +58,9 @@ def preview_in_fresh_api_process(backend, client, path):
     env = os.environ.copy()
     # Private URL and session cookie travel only in the environment, never arguments or diagnostics.
     env.update(DATABASE_URL=url.render_as_string(hide_password=False),
-               STORAGE_ROOT=str(backend.settings.storage_root), APP_ORIGIN=ORIGIN,
+               STORAGE_ROOT=str(backend.settings.storage_root),
+               SCRATCH_ROOT=str(backend.settings.scratch_root),
+               STORAGE_BACKEND=backend.settings.storage_backend, APP_ORIGIN=ORIGIN,
                TEST_PREVIEW_ORIGIN=ORIGIN, TEST_PREVIEW_COOKIES=json.dumps(dict(client.cookies)),
                TEST_PREVIEW_PATH=path, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
     completed = subprocess.run([sys.executable, "-c", FRESH_API_PREVIEW], env=env,

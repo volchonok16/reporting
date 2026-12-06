@@ -1,5 +1,5 @@
 services:
-  dogtags-postgres:
-    image: reporting/dogtags-postgres:17
+  dogtags-db-prepare:
+    image: reporting/postgres:16-alpine
   dogtags-rabbitmq:
     image: reporting/dogtags-rabbitmq:4.2

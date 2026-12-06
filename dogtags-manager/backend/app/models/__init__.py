@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy import (BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint,
-                        Integer, MetaData, String, UniqueConstraint, Identity as SQLIdentity)
+                        Integer, LargeBinary, MetaData, String, UniqueConstraint, Identity as SQLIdentity)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -387,6 +387,31 @@ class StageArtifact(Identity, Base):
         UniqueConstraint('artifact_set_id', 'stage_id', 'artifact_id', name='uq_stage_artifact_identity'),
         ForeignKeyConstraint(['artifact_set_id', 'stage_id'], ['output_stages.artifact_set_id', 'output_stages.id']),
         ForeignKeyConstraint(['artifact_set_id', 'artifact_id'], ['artifacts.artifact_set_id', 'artifacts.id']),
+    )
+
+
+class StorageBlob(Base):
+    """Content-addressed durable blob metadata; bytes live in storage_blob_chunks."""
+    __tablename__ = "storage_blobs"
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    chunk_count: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    __table_args__ = (
+        CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="sha256_format"),
+        CheckConstraint("size_bytes >= 0", name="size_nonnegative"),
+        CheckConstraint("chunk_count IS NULL OR chunk_count >= 0", name="chunk_count_nonnegative"),
+    )
+
+
+class StorageBlobChunk(Base):
+    """Fixed-size durable slices of a content-addressed blob (see BLOB_CHUNK_BYTES)."""
+    __tablename__ = "storage_blob_chunks"
+    sha256: Mapped[str] = mapped_column(ForeignKey("storage_blobs.sha256", ondelete="CASCADE"), primary_key=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    __table_args__ = (
+        CheckConstraint("chunk_index >= 0", name="chunk_index_nonnegative"),
     )
 
 

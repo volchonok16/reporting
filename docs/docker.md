@@ -157,11 +157,14 @@ docker compose logs postgres
 
 | Пользователь | Пароль (по умолчанию) | Права |
 |--------------|----------------------|--------|
-| `alex` | `alex` | Полный доступ к `reporting` |
-| `ivan` | `ivan` | Полный доступ к `reporting` |
-| `reporting` | `reporting` | Служебный владелец (Docker init) |
+| `alex` | `alex` | Полный доступ к `reporting` и к `dogtags` |
+| `ivan` | `ivan` | Полный доступ к `reporting` и к `dogtags` |
+| `reporting` | `reporting` | Служебный владелец инстанса (Docker init) |
+| `dogtags` | (secret volume) | Владелец БД `dogtags` (приложение Dogtags Manager) |
 
 Полный доступ: чтение, запись, изменение структуры (CREATE/ALTER/DROP в `public`), sequences, functions.
+
+**Dogtags:** отдельная БД `dogtags` на том же PostgreSQL. Создаётся сервисом `dogtags-db-prepare` (`scripts/ensure-dogtags-db.sh` + `db/grants-dogtags-users.sql`). Подключение из DBeaver: тот же host/port, database `dogtags`, user `alex`/`ivan`. Артефакты (байты) — `storage_blobs` + `storage_blob_chunks` (`STORAGE_BACKEND=postgres` по умолчанию); volume `dogtags-artifacts` нужен для одноразового импорта и отката на `local`. Staging/кэш Path — `dogtags-scratch`.
 
 Пароли в `.env` (файл в той же папке, что `docker-compose.yml`):
 

@@ -13,7 +13,7 @@ from app.db import get_db
 from app.domain.approval import current_complete_set, find_approval_for_set
 from app.errors import ApiError
 from app.models import Artifact, ArtifactSet, AuditEvent, ProcessingRevision
-from app.storage.local import CHUNK_BYTES
+from app.storage.local import CHUNK_BYTES, StorageFailure
 
 router = APIRouter(prefix="/api/cases/{case_id}/revisions/{revision_id}", tags=["downloads"])
 
@@ -99,15 +99,17 @@ def download_artifact(case_id: UUID, revision_id: UUID, artifact_id: UUID, reque
     if expected_revision_id != revision_id:
         raise ApiError(409, "revision_conflict", "Запрошенная ревизия не совпадает с ожидаемой.")
     revision, run, artifact_set, _ = current_complete_set(
-        db, user, case, revision_id, manifest_hash, request.app.state.storage)
+        db, user, case, revision_id, manifest_hash, request.app.state.storage, check_objects=False)
     if artifact.artifact_set_id != artifact_set.id:
         raise ApiError(404, "not_found", "Артефакт не найден в доступном комплекте.")
     decision = find_approval_for_set(db, artifact_set)
     if not decision or run.state != "APPROVED":
         raise ApiError(409, "package_not_approved", "Подтвердите актуальный полный комплект перед скачиванием.")
     try:
-        stream = request.app.state.storage.path_for_key(artifact.storage_key).open("rb")
-    except OSError:
+        # Package metadata above; hash only the requested object before streaming.
+        stream = request.app.state.storage.verify(
+            artifact.storage_key, artifact.sha256, artifact.size_bytes).open("rb")
+    except (OSError, StorageFailure):
         raise integrity_error() from None
     details = {"attempt_id": str(uuid4()), "approval_id": str(decision.id), "artifact_set_id": str(artifact_set.id),
                "manifest_hash": artifact_set.manifest_hash, "artifact_id": str(artifact.id), "role": artifact.role,

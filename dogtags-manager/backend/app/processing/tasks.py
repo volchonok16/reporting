@@ -10,6 +10,7 @@ from uuid import UUID
 
 import duckdb
 from celery import Celery
+from celery.signals import worker_process_init, worker_process_shutdown
 from kombu import Queue
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -24,12 +25,13 @@ from app.domain.projections import OUTPUT_CONTRACT, ProjectionFailure
 from app.domain.serialization import SerializationFailure
 from app.domain.readers.dispatch import mapped_reader, reader_result
 from app.models import ArtifactSet, Intake, ProcessingRevision, SourceAsset
-from app.processing.capacity import PROCESSING_SLOTS, execution_slot
+from app.processing.capacity import execution_slot, processing_slots
 from app.processing.leases import (audit, capacity_wait, claim, clear_lease, database_now, fail_attempt, failure,
                                    heartbeat, locked_run, owns_lease)
 from app.settings import Settings
 from app.storage.artifact_sets import link_artifact_bundle, publish_artifact_bundle, verify_artifact_set, verify_bundle
-from app.storage.local import LocalStorage, StorageFailure
+from app.storage import build_storage
+from app.storage.local import StorageFailure
 
 TASK_NAME = "dogtags.process_revision"
 
@@ -42,7 +44,7 @@ def make_celery(settings):
                     task_default_queue=settings.processing_queue, task_default_delivery_mode="persistent",
                     task_serializer="json", accept_content=["json"], task_ignore_result=True,
                     task_acks_late=True, task_reject_on_worker_lost=True, worker_prefetch_multiplier=1,
-                    worker_concurrency=PROCESSING_SLOTS, broker_transport_options={"confirm_publish": True,
+                    worker_concurrency=processing_slots(), broker_transport_options={"confirm_publish": True,
                         "read_timeout": settings.broker_timeout_seconds,
                         "write_timeout": settings.broker_timeout_seconds},
                     broker_connection_timeout=settings.broker_timeout_seconds,
@@ -108,7 +110,8 @@ class LeaseLost(Exception):
 def finalize(sessions, lease, storage, *, dataset_key, summary, bundle=None, blocked_error=None):
     """No stale attempt or superseded head can link an ArtifactSet or completed dataset."""
     if bundle is not None:
-        verify_bundle(bundle, storage)  # Immutable bytes: expensive checks precede owner/Case/Run locks.
+        # Publish already did ZIP/preview; re-hash objects before linking under Case locks.
+        verify_bundle(bundle, storage, full=False, check_objects=True)
     with sessions() as db, db.begin():
         from app.domain.registry import read_snapshot
         from app.domain.retries import snapshot_current
@@ -191,7 +194,9 @@ def scratch_failure(error):
 
 
 def _process_admitted(sessions, run_id, settings, storage, directory, on_lease_loss):
-    storage = storage or LocalStorage(settings.storage_root)
+    if storage is None:
+        with sessions() as db:
+            storage = build_storage(settings, db.get_bind())
     lease = claim(sessions, run_id, settings)
     if lease is None:
         return
@@ -311,7 +316,7 @@ def _process_admitted(sessions, run_id, settings, storage, directory, on_lease_l
         fail_attempt(sessions, lease, settings, scratch_failure(error))
     except StorageFailure:
         fail_attempt(sessions, lease, settings, failure(
-            "storage_integrity_error", "Сохранённые файлы недоступны или повреждены. Проверьте artifact volume.", True))
+            "storage_integrity_error", "Сохранённые файлы недоступны или повреждены. Проверьте хранилище артефактов.", True))
     except SQLAlchemyError:
         # The lease expires/recovery retries if even the durable error transaction cannot connect.
         raise
@@ -322,17 +327,45 @@ def _process_admitted(sessions, run_id, settings, storage, directory, on_lease_l
 
 celery_app = make_celery(Settings.from_environment())
 
+_worker = {"settings": None, "engine": None, "sessions": None, "storage": None}
+
+
+@worker_process_init.connect
+def _init_worker_process(**_kwargs):
+    settings = Settings.from_environment()
+    engine = make_engine(settings.database_url)
+    _worker["settings"] = settings
+    _worker["engine"] = engine
+    _worker["sessions"] = make_session_factory(engine)
+    _worker["storage"] = build_storage(settings, engine)
+
+
+@worker_process_shutdown.connect
+def _shutdown_worker_process(**_kwargs):
+    engine = _worker.get("engine")
+    _worker.update(settings=None, engine=None, sessions=None, storage=None)
+    if engine is not None:
+        engine.dispose()
+
 
 @celery_app.task(name=TASK_NAME, acks_late=True, reject_on_worker_lost=True, ignore_result=True)
 def process_revision(run_id):
-    settings = Settings.from_environment()
-    engine = make_engine(settings.database_url)
+    settings = _worker["settings"] or Settings.from_environment()
+    sessions = _worker["sessions"]
+    storage = _worker["storage"]
+    owned_engine = None
+    if sessions is None or storage is None:
+        # Solo/tests without worker_process_init: one-shot engine for this task.
+        owned_engine = make_engine(settings.database_url)
+        sessions = make_session_factory(owned_engine)
+        storage = build_storage(settings, owned_engine)
     try:
         # The prefork child owns one task. SIGKILL also interrupts native parsers
         # and DuckDB; the OS releases its slot only after the process is dead.
-        process_run(make_session_factory(engine), UUID(run_id), settings,
+        process_run(sessions, UUID(run_id), settings, storage,
                     on_lease_loss=lambda: os.kill(os.getpid(), signal.SIGKILL))
     except SQLAlchemyError:
         logging.error("Processing could not persist state; recovery will retry the expired lease.")
     finally:
-        engine.dispose()
+        if owned_engine is not None:
+            owned_engine.dispose()

@@ -159,6 +159,8 @@ export function ResultPanel({ intake, session, disabled, onDirty, mutate, direct
   }, [archive, c, r, revision.state, revisionReads]);
   useEffect(() => {
     if (archive && disabled) return;
+    // APPROVED approval/evidence is immutable — no 2s polling.
+    if (revision.state === 'APPROVED') return;
     let active = true; let timer: ReturnType<typeof setTimeout>;
     async function pollApproval() {
       try { const value = await api.approval(c, r); if (active) setApproval(value); }
@@ -167,7 +169,7 @@ export function ResultPanel({ intake, session, disabled, onDirty, mutate, direct
     }
     timer = setTimeout(pollApproval, 2000);
     return () => { active = false; clearTimeout(timer); };
-  }, [c, r, archive, archive && disabled]);
+  }, [c, r, archive, archive && disabled, revision.state]);
   function persistDraft(value: ReviewDraft) {
     draftProgress.current = value;
     try { sessionStorage.setItem(draftKey, JSON.stringify(value)); }

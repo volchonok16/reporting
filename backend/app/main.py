@@ -225,6 +225,9 @@ async def shutdown() -> None:
     from app.status_office_schedule import stop_status_office_schedule
 
     stop_status_office_schedule()
+    from app.dogtags_routes import close_dogtags_client
+
+    await close_dogtags_client()
 
 
 app.include_router(docplan_router)

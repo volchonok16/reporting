@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select, text
 
 from app.models import AuditEvent, Case, Intake, IntakeVersion, Outbox, ProcessingRevision, ProcessingRun
-from app.processing.capacity import PROCESSING_SLOTS
+from app.processing.capacity import processing_slots
 
 ACTIVE = "PROCESSING"
 
@@ -87,7 +87,7 @@ def claim(sessions, run_id, settings):
             return None
         occupied = db.scalar(select(func.count()).select_from(ProcessingRun).where(
             ProcessingRun.state == ACTIVE, ProcessingRun.lease_expires_at > now))
-        if occupied >= PROCESSING_SLOTS:
+        if occupied >= processing_slots():
             return None
         if run.attempt >= settings.max_job_attempts:
             run.state = "FAILED"

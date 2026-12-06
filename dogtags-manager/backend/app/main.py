@@ -11,7 +11,7 @@ from app.db import make_engine, make_session_factory
 from app.errors import install_error_handlers
 from app.middleware import IngressMiddleware
 from app.settings import Settings
-from app.storage import LocalStorage
+from app.storage import build_storage
 
 
 def create_app(settings=None, *, engine=None):
@@ -20,7 +20,7 @@ def create_app(settings=None, *, engine=None):
     app.state.settings = settings
     app.state.engine = engine or make_engine(settings.database_url)
     app.state.sessions = make_session_factory(app.state.engine)
-    app.state.storage = LocalStorage(settings.storage_root)
+    app.state.storage = build_storage(settings, app.state.engine)
     install_error_handlers(app)
     app.add_middleware(IngressMiddleware, settings=settings)
     app.add_middleware(CORSMiddleware, allow_origins=list(settings.origins), allow_credentials=True,

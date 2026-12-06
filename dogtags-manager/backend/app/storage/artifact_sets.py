@@ -84,8 +84,14 @@ def publish_artifact_bundle(dataset, revision, source, storage, staging_director
     return bundle
 
 
-def verify_bundle(bundle, storage, *, full=True):
-    """Missing or mismatched final objects are integrity failures, never a complete set."""
+def verify_bundle(bundle, storage, *, full=True, check_objects=None):
+    """Missing or mismatched final objects are integrity failures, never a complete set.
+
+    full=True also checks ZIP membership and preview pages.
+    check_objects defaults to full; pass True with full=False to hash CSVs/ZIP without deep ZIP/preview work.
+    """
+    if check_objects is None:
+        check_objects = full
     manifest = bundle.manifest
     try:
         spec = manifest_spec(manifest)
@@ -100,21 +106,22 @@ def verify_bundle(bundle, storage, *, full=True):
         path = storage.verify(bundle.manifest_key, bundle.manifest_hash, len(data))
         if path.read_bytes() != data:
             raise StorageFailure()
+        verified = {}
         for obj, metadata in zip(bundle.artifacts, [*manifest["csv"], manifest["zip"]], strict=True):
             expected = file_metadata(obj)
             actual = {key: metadata[key] for key in expected}
             if (expected != actual or obj.storage_key != storage.key_for_hash(obj.sha256)
                     or (obj.role in roles and obj.row_count != manifest["counts"][obj.role])):
                 raise StorageFailure()
-            if full:
-                storage.verify(obj.storage_key, obj.sha256, obj.size_bytes)
+            if check_objects:
+                verified[obj.storage_key] = storage.verify(obj.storage_key, obj.sha256, obj.size_bytes)
         if manifest['version'] == MANIFEST_VERSION:
             if set(manifest['previews']) != set(roles):
                 raise StorageFailure()
             if full:
-                files = [SerializedFile(storage.path_for_key(obj.storage_key), obj.role, obj.download_filename,
+                files = [SerializedFile(verified[obj.storage_key], obj.role, obj.download_filename,
                     obj.sha256, obj.size_bytes, obj.row_count) for obj in bundle.artifacts[:-1]]
-                verify_zip(files, storage.path_for_key(bundle.artifacts[-1].storage_key))
+                verify_zip(files, verified[bundle.artifacts[-1].storage_key])
                 for obj in bundle.artifacts[:-1]:
                     verify_output_pages(storage, manifest['previews'][obj.role], obj, spec['operation'],
                                         error_source=manifest.get('error_source'))
@@ -123,7 +130,7 @@ def verify_bundle(bundle, storage, *, full=True):
     return bundle
 
 
-def verify_artifact_set(db, artifact_set, storage, *, full=True):
+def verify_artifact_set(db, artifact_set, storage, *, full=True, check_objects=None):
     rows = db.scalars(select(Artifact).where(Artifact.artifact_set_id == artifact_set.id)).all()
     try:
         roles = tuple(manifest_spec(artifact_set.manifest)['roles'])
@@ -146,7 +153,7 @@ def verify_artifact_set(db, artifact_set, storage, *, full=True):
     if artifact_set.manifest.get('output_spec', {}).get('operation') == 'CHANGE':
         from app.domain.change import verify_stage_links
         verify_stage_links(db, artifact_set)
-    return verify_bundle(bundle, storage, full=full)
+    return verify_bundle(bundle, storage, full=full, check_objects=check_objects)
 
 
 def link_artifact_bundle(db, revision, run, bundle, storage, *, verified=False):

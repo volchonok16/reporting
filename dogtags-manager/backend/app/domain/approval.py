@@ -24,8 +24,12 @@ def find_approval_for_set(db, artifact_set):
                      Approval.manifest_hash == artifact_set.manifest_hash))
 
 
-def current_complete_set(db, user, case, revision_id, manifest_hash, storage):
-    """Caller holds Case; acquiring Run second follows the common mutation lock order."""
+def current_complete_set(db, user, case, revision_id, manifest_hash, storage, *, check_objects=True):
+    """Caller holds Case; acquiring Run second follows the common mutation lock order.
+
+    check_objects=True hashes every artifact (approve). Download passes False and hashes
+    only the requested object afterwards.
+    """
     revision = scoped_object(db, user, ProcessingRevision, revision_id, case_id=case.id)
     from app.domain.retries import require_snapshot
     require_snapshot(db, user.id, revision)
@@ -40,7 +44,7 @@ def current_complete_set(db, user, case, revision_id, manifest_hash, storage):
     if artifact_set.manifest_hash != manifest_hash:
         raise ApiError(409, "manifest_conflict", "Состав или хеш комплекта изменился. Сверьте актуальный результат.")
     try:
-        bundle = verify_artifact_set(db, artifact_set, storage)
+        bundle = verify_artifact_set(db, artifact_set, storage, full=False, check_objects=check_objects)
         expected_spec = revision_spec(revision)
         if expected_spec['operation'] == 'REPAIR':
             from app.domain.output_spec import repair_spec

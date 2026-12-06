@@ -86,9 +86,11 @@ def main():
     try:
         mode, *command = sys.argv[1:]
         if mode == "init":
+            # Postgres data volume больше не отдельный: БД dogtags на общем Reporting PostgreSQL.
+            # Каталог данных PG не монтируется — пароль роли только в secret volume.
             initialize(
                 "/run/dogtags-postgres", "/run/dogtags-rabbitmq",
-                "/existing-postgres", "/existing-rabbitmq",
+                "/nonexistent-dogtags-postgres-data", "/existing-rabbitmq",
                 postgres_password=os.environ.get("REPORTING_DOGTAGS_POSTGRES_PASSWORD"),
                 rabbitmq_password=os.environ.get("REPORTING_DOGTAGS_RABBITMQ_PASSWORD"),
             )

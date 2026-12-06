@@ -83,18 +83,25 @@ export function ReturnPanel({ compact = false, restoredRetry, intake, session, d
   }, [target?.source_revision_id, recordRevision, stageScope, retry?.revision_id, retry?.state, detail]);
   useEffect(() => {
     if (!retry) return;
+    const terminal = ['PREPARED', 'APPROVED', 'FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(retry.state)
+      || ['PREPARED', 'APPROVED', 'FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(retryRevision?.state ?? '');
+    if (terminal) return;
     let active = true; let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
         const value = await api.retryDetail(id, currentRetry.current!, retryAfter);
         const revision = await api.revision(value.case_id, value.revision_id);
         if (active) { setRetry(value); setRetryRevision(revision); }
-      } catch (e) { if (active) setError(errorText(e)); }
-      if (active) timer = setTimeout(poll, 2000);
+        const done = ['PREPARED', 'APPROVED', 'FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(value.state)
+          || ['PREPARED', 'APPROVED', 'FAILED', 'BLOCKED', 'NEEDS_REVIEW'].includes(revision.state);
+        if (active && !done) timer = setTimeout(poll, 2000);
+      } catch (e) {
+        if (active) { setError(errorText(e)); timer = setTimeout(poll, 2000); }
+      }
     }
     timer = setTimeout(poll, 2000);
     return () => { active = false; clearTimeout(timer); };
-  }, [id, retry?.revision_id, retryAfter]);
+  }, [id, retry?.revision_id, retry?.state, retryRevision?.state, retryAfter]);
   async function read<T>(work: Promise<T>, update: (value: T) => void) { const current = generation.current; try { const value = await work; if (live.current && current === generation.current) { update(value); setError(''); } } catch (e) { if (live.current && current === generation.current) setError(errorText(e)); } }
   function canSwitch() { if (dirty) { setError('Сохраните или отмените введённые исправления и основания перед переходом.'); return false; } return true; }
   async function openRetry(revisionId: string) {

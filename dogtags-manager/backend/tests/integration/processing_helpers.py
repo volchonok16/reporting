@@ -78,6 +78,9 @@ def worker(backend, settings, tmp_path, *, fault="", pool="solo"):
     env = os.environ.copy()
     env.update(DATABASE_URL=url.render_as_string(hide_password=False), BROKER_URL=settings.broker_url,
                STORAGE_ROOT=str(settings.storage_root), SCRATCH_ROOT=str(settings.scratch_root),
+               STORAGE_BACKEND=settings.storage_backend,
+               PROCESSING_SLOTS=os.environ.get("PROCESSING_SLOTS", "2"),
+               BLOB_CACHE_MAX_BYTES=str(getattr(settings, "blob_cache_max_bytes", 2 * 1024**3)),
                PROCESSING_QUEUE=settings.processing_queue, LEASE_SECONDS=str(settings.lease_seconds),
                HEARTBEAT_SECONDS=str(settings.heartbeat_seconds), MAX_JOB_ATTEMPTS=str(settings.max_job_attempts),
                RETRY_BACKOFF_SECONDS=str(settings.retry_backoff_seconds),

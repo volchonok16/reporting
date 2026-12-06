@@ -36,7 +36,7 @@
 | `frontend` | 5173 | Workbook: ЗНИ, B2B статус, Госинициативы, Симметрика, Staffing, Планирование, Voice |
 | `canvas-studio` | 8080 | Симметрика (редактор макетов), iframe во вкладке |
 | `backend` | 8000 | FastAPI: TFS sync, org, B2B+PPTX, Voice, сессии |
-| `postgres` | 5432 | PostgreSQL (`reporting_pgdata`) |
+| `postgres` | 5432 | PostgreSQL (`reporting_pgdata`): БД `reporting` + БД `dogtags` (`storage_blobs` + `storage_blob_chunks`, индексы `0016`) |
 | `minio` | 9000 / 9001 | Фото / вложения (private buckets; `reporting_miniodata`) |
 | `minio-init` | — | One-shot: buckets + `anonymous set none` |
 

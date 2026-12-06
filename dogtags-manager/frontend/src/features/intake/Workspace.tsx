@@ -132,22 +132,50 @@ export function Workspace() {
     void list().catch(showError);
     const id = new URLSearchParams(location.search).get('intake'); if (id) void refreshSelected(id, true).catch(showError);
     let live = true, timer: ReturnType<typeof setTimeout>;
+    function settledRevision(item?: Intake) {
+      const state = item?.revision?.state;
+      // Keep 2s only while jobs run; review/prepared/approved are otherwise idle.
+      return !item || (!isProcessing(item) && (
+        !state || state === 'APPROVED' || state === 'PREPARED' || state === 'BLOCKED' || state === 'NEEDS_REVIEW'
+      ));
+    }
+    function quietPoll() {
+      const pendingActive = pendingRef.current.some(value => value.state === 'RUNNING' || value.state === 'unknown');
+      if (pendingActive) return false;
+      return settledRevision(selectedRef.current) && settledRevision(archiveSelectedRef.current);
+    }
     async function poll() {
       if (!live) return;
       try {
-        for (const operation of pendingRef.current.filter(value => value.state === 'RUNNING')) {
+        for (const operation of pendingRef.current.filter(value => value.state === 'RUNNING' || value.state === 'unknown')) {
           if (live && !busyRef.current) await recover(operation);
         }
-        await refreshSelected();
-        const archiveId = archiveSelectedRef.current?.intake.id;
-        if (live && archiveId && archiveId !== selectedRef.current?.intake.id) await refreshSelected(archiveId);
-        if (live) await list();
+        const quiet = quietPoll();
+        if (!quiet) {
+          await refreshSelected();
+          const archiveId = archiveSelectedRef.current?.intake.id;
+          if (live && archiveId && archiveId !== selectedRef.current?.intake.id) await refreshSelected(archiveId);
+          if (live) await list();
+        }
         if (live) setPollError('');
       } catch (e) { if (live) { setPollError(errorText(e)); showError(e); } }
-      if (live) timer = setTimeout(poll, 2000);
+      if (live) timer = setTimeout(poll, quietPoll() ? 60_000 : 2_000);
+    }
+    function refreshOnFocus() {
+      if (!live || document.visibilityState === 'hidden') return;
+      void refreshSelected().catch(showError);
+      const archiveId = archiveSelectedRef.current?.intake.id;
+      if (archiveId && archiveId !== selectedRef.current?.intake.id) void refreshSelected(archiveId).catch(showError);
+      void list().catch(showError);
     }
     timer = setTimeout(poll, 2000);
-    return () => { live = false; clearTimeout(timer); };
+    window.addEventListener('focus', refreshOnFocus);
+    document.addEventListener('visibilitychange', refreshOnFocus);
+    return () => {
+      live = false; clearTimeout(timer);
+      window.removeEventListener('focus', refreshOnFocus);
+      document.removeEventListener('visibilitychange', refreshOnFocus);
+    };
   }, [session?.user?.id]);
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => { if (dirty.current || pendingRef.current.length) { event.preventDefault(); event.returnValue = ''; } };
