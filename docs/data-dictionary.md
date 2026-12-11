@@ -153,6 +153,8 @@
 | triage | Microsoft.VSTS.Common.Triage | Triage ЗНИ (для метрики «Скоро запуск» на BE Analytics) |
 | pilot_transitions | TFS updates | Переходы в «Пилот»: `[{at, status}]` |
 | ect_resource_reservation | WIQL WorkItemLinks (Related) | `true` / `false`: у ЗНИ есть Related на элемент «Бронь ресурсов» (колонка «Бронь ресурса ЕЦТ», `ДА` / `НЕТ`) |
+| ect_acceptance | WIQL WorkItemLinks (Related) | `true` / `false` из TFS: Related на тип «Приемка ЕЦТ» |
+| ect_acceptance_manual | UI / PATCH ect-acceptance | Ручной override; если ключ есть — в колонке «Приемка ЕЦТ» показывается он и подсвечивается |
 
 ## app_maintenance — режим обслуживания
 
@@ -183,6 +185,7 @@
 | role | smallint | 10 user / 100 admin / 1000 superadmin |
 | voice_only | boolean | Только вкладка Voice |
 | voice_admin | boolean | Админ Voice (очистка) |
+| can_export_zni | boolean | Выгрузка ЗНИ (Excel); админы — всегда |
 | must_change_password | boolean | Блокирующая смена пароля: UI + отказ API (кроме profile/auth status); `075` |
 
 ### org_password_reset

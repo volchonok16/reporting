@@ -37,7 +37,12 @@ from app.iteration_plan import (
 )
 from app.models import Task, ZniExternalData
 from app.roadmap_priority_service import roadmap_comment_from_task, roadmap_priority_from_task
-from app.digital_plan_service import ect_acceptance_from_task, has_uc_from_task
+from app.digital_plan_service import (
+    ect_acceptance_from_task,
+    ect_acceptance_manual_from_task,
+    ect_acceptance_tfs_from_task,
+    has_uc_from_task,
+)
 from app.zni_external_data_service import actual_period_editable_statuses, load_external_data_by_task_ids
 from app.completed_metrics import effective_closed_date, has_customer_name
 from app.zni_plan_quarter import format_plan_quarter_label, plan_quarter_is_overdue
@@ -460,6 +465,8 @@ def _change_request_to_out(
         roadmapComment=roadmap_comment_from_task(row),
         ectResourceReservation=_ect_resource_reservation(row),
         ectAcceptance=ect_acceptance_from_task(row),
+        ectAcceptanceManual=ect_acceptance_manual_from_task(row),
+        ectAcceptanceTfs=ect_acceptance_tfs_from_task(row),
         hasUc=has_uc_from_task(row),
         linkedEnvironments=_linked_environments(row),
         errors=[
@@ -517,12 +524,18 @@ def load_change_requests_by_numbers(db: Session, numbers: list[str]) -> list[Cha
     if not rows:
         return []
 
+    parent_ids = [row.id for row in rows]
+    parent_numbers = [row.external_id for row in rows]
     error_rows = active_errors(
         list(
             db.scalars(
                 select(Task).where(
                     Task.task_type == "error",
                     scope,
+                    or_(
+                        Task.parent_task_id.in_(parent_ids),
+                        Task.extra_json["parent_zni_id"].as_string().in_(parent_numbers),
+                    ),
                 )
             )
         )

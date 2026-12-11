@@ -174,6 +174,7 @@ const EMPTY_EMPLOYEE = {
   userIsSuperAdmin: false,
   userVoiceOnly: false,
   userVoiceAdmin: false,
+  userCanExportZni: false,
   userPlanningAccess: false,
   vacationOverlapEmployeeIds: [] as number[],
 }
@@ -676,6 +677,7 @@ export default function Departments({
       userIsSuperAdmin: emp.user?.role === 'superadmin',
       userVoiceOnly: Boolean(emp.user?.voiceOnly),
       userVoiceAdmin: Boolean(emp.user?.voiceAdmin),
+      userCanExportZni: Boolean(emp.user?.canExportZni),
       userPlanningAccess: Boolean(
         emp.user?.planningAccess ||
           (emp.allowedPageKeys ?? emp.user?.allowedPageKeys ?? []).includes('planning'),
@@ -748,6 +750,7 @@ export default function Departments({
       userIsAdmin: employeeForm.userIsAdmin,
       userVoiceOnly: employeeForm.userVoiceOnly,
       userVoiceAdmin: employeeForm.userVoiceAdmin,
+      userCanExportZni: employeeForm.userCanExportZni,
       userPlanningAccess: employeeForm.userPlanningAccess,
       vacationOverlapEmployeeIds: employeeForm.vacationOverlapEmployeeIds,
       departmentIds: employeeDepartmentIds,
@@ -771,6 +774,7 @@ export default function Departments({
           userIsAdmin: body.userIsAdmin,
           userVoiceOnly: body.userVoiceOnly,
           userVoiceAdmin: body.userVoiceAdmin,
+          userCanExportZni: body.userCanExportZni,
           userPlanningAccess: body.userPlanningAccess,
           // Флаг обязательной смены — только вместе со сбросом пароля,
           // иначе чужой/свой аккаунт мог получить must_change без смены пароля.
@@ -1831,6 +1835,16 @@ export default function Departments({
                     <label className="org-checkbox">
                       <input
                         type="checkbox"
+                        checked={employeeForm.userCanExportZni}
+                        onChange={(e) =>
+                          setEmployeeForm({ ...employeeForm, userCanExportZni: e.target.checked })
+                        }
+                      />
+                      Выгрузка ЗНИ
+                    </label>
+                    <label className="org-checkbox">
+                      <input
+                        type="checkbox"
                         checked={employeeForm.userVoiceAdmin}
                         onChange={(e) =>
                           setEmployeeForm({ ...employeeForm, userVoiceAdmin: e.target.checked })
@@ -1841,8 +1855,9 @@ export default function Departments({
                     <p className="org-hint">
                       С галочкой «Voice сервисы» — только вкладка Voice. Без галочки — Voice и все
                       остальные вкладки. «Планирование» — отдельный доступ к вкладке Планирование
-                      (без галочки вкладка скрыта). «Администратор Voice» — очистка журнала/версии и
-                      очистка мастер-файла.
+                      (без галочки вкладка скрыта). «Выгрузка ЗНИ» — кнопка Excel на дашборде ЗНИ
+                      (администраторы выгружают без галочки). «Администратор Voice» — очистка
+                      журнала/версии и очистка мастер-файла.
                     </p>
                   </section>
                 ) : editingEmployee ? (
@@ -1893,6 +1908,19 @@ export default function Departments({
                           }}
                         />
                         Планирование
+                      </label>
+                      <label className="org-checkbox org-checkbox-field">
+                        <input
+                          type="checkbox"
+                          checked={employeeForm.userCanExportZni}
+                          onChange={(e) =>
+                            setEmployeeForm({
+                              ...employeeForm,
+                              userCanExportZni: e.target.checked,
+                            })
+                          }
+                        />
+                        Выгрузка ЗНИ
                       </label>
                       <label className="org-checkbox org-checkbox-field">
                         <input

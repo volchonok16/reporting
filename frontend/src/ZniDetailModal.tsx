@@ -113,6 +113,22 @@ export default function ZniDetailModal({ item, onClose }: ZniDetailModalProps) {
               </div>
             </div>
             <div className="zni-modal-field">
+              <div className="zni-detail-label">Приемка ЕЦТ</div>
+              <div
+                className={`zni-detail-value${
+                  item.ectAcceptanceManual ? ' zni-ect-acceptance-manual-label' : ''
+                }`}
+                title={
+                  item.ectAcceptanceManual
+                    ? `Изменено вручную (в TFS: ${item.ectAcceptanceTfs ? 'Да' : 'Нет'})`
+                    : `Из TFS: ${item.ectAcceptanceTfs ? 'Да' : 'Нет'}`
+                }
+              >
+                {item.ectAcceptance ? 'Да' : 'Нет'}
+                {item.ectAcceptanceManual ? ' · вручную' : ''}
+              </div>
+            </div>
+            <div className="zni-modal-field">
               <div className="zni-detail-label">Заказчик</div>
               <div className="zni-detail-value">
                 {customerParts.length > 0 ? (

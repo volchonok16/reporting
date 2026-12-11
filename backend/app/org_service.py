@@ -163,6 +163,7 @@ def _employee_out(
             status=_user_status_label(emp.user.status),  # type: ignore[arg-type]
             voiceOnly=bool(emp.user.voice_only),
             voiceAdmin=bool(getattr(emp.user, "voice_admin", False)),
+            canExportZni=bool(getattr(emp.user, "can_export_zni", False)),
             planningAccess="planning" in allowed_page_keys,
             mustChangePassword=bool(getattr(emp.user, "must_change_password", False)),
             allowedPageKeys=allowed_page_keys if (
@@ -353,6 +354,7 @@ def _create_org_user(
     is_admin: bool,
     voice_only: bool = False,
     voice_admin: bool = False,
+    can_export_zni: bool = False,
     must_change_password: bool | None = None,
 ) -> OrgUser:
     normalized = email.strip().casefold()
@@ -370,6 +372,7 @@ def _create_org_user(
         status=ORG_USER_STATUS_ACTIVE,
         voice_only=bool(voice_only),
         voice_admin=bool(voice_admin),
+        can_export_zni=bool(can_export_zni),
         must_change_password=_must_change_for_password(
             password, force=must_change_password
         ),
@@ -569,6 +572,7 @@ def create_employee(
         is_admin=data.userIsAdmin,
         voice_only=data.userVoiceOnly,
         voice_admin=data.userVoiceAdmin,
+        can_export_zni=data.userCanExportZni,
         must_change_password=True,
     )
     emp.user_id = user.id
@@ -671,6 +675,8 @@ def update_employee(
         emp.user.voice_only = bool(data.userVoiceOnly)
     if data.userVoiceAdmin is not None and emp.user:
         emp.user.voice_admin = bool(data.userVoiceAdmin)
+    if data.userCanExportZni is not None and emp.user:
+        emp.user.can_export_zni = bool(data.userCanExportZni)
     if data.userPassword and emp.user:
         if len(data.userPassword) < 8:
             raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
@@ -694,6 +700,7 @@ def update_employee(
             is_admin=bool(data.userIsAdmin),
             voice_only=bool(data.userVoiceOnly),
             voice_admin=bool(data.userVoiceAdmin),
+            can_export_zni=bool(data.userCanExportZni),
             must_change_password=data.userMustChangePassword,
         )
         emp.user_id = user.id

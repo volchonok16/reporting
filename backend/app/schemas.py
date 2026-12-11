@@ -63,6 +63,7 @@ class TfsAuthStatusOut(BaseModel):
     appRole: Literal["full", "roadmap"] = "full"
     canSyncTfs: bool = False
     canManageOrg: bool = False
+    canExportZni: bool = False
     isSuperAdmin: bool = False
     canUnlockProductStatus: bool = False
     unlockableOfficeGids: list[str] = Field(default_factory=list)
@@ -169,6 +170,8 @@ class ChangeRequestOut(BaseModel):
     roadmapComment: str | None = None
     ectResourceReservation: bool = False
     ectAcceptance: bool = False
+    ectAcceptanceManual: bool = False
+    ectAcceptanceTfs: bool = False
     hasUc: bool = False
     linkedEnvironments: list[LinkedEnvironmentOut] = Field(default_factory=list)
     errors: list[LinkedErrorOut] = Field(default_factory=list)
@@ -487,6 +490,17 @@ class DigitalPlanUcUpdateIn(BaseModel):
     hasUc: bool | None = Field(
         default=None,
         description="UC есть (true) / нет (false); null — сброс",
+    )
+
+
+class EctAcceptanceUpdateIn(BaseModel):
+    ectAcceptance: bool | None = Field(
+        default=None,
+        description="Приемка ЕЦТ: true/false — ручное значение; null вместе с clearManual — сброс к TFS",
+    )
+    clearManual: bool = Field(
+        default=False,
+        description="Сбросить ручную правку и снова показывать значение из TFS",
     )
 
 

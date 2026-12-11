@@ -24,7 +24,7 @@ from app.release_fields import work_item_planned_release
 from app.linked_errors import is_error_work_item_type, parent_zni_id_from_error_payload
 from app.product_fields import area_owned_by_other_board, board_for_area_path, product_owner_from_fields
 from app.resource_reservation import compute_ect_resource_reservation
-from app.ect_acceptance import compute_ect_acceptance
+from app.ect_acceptance import apply_tfs_ect_acceptance, compute_ect_acceptance
 from app.completed_metrics import effective_closed_date, effective_closed_date_from_fields
 from app.zni_description import extract_business_goal_from_description, tfs_identity_display_name
 from app.zni_title_filters import is_excluded_zni_title
@@ -642,7 +642,7 @@ async def sync_board(
                 if row is None:
                     continue
                 extra = dict(row.extra_json) if isinstance(row.extra_json, dict) else {}
-                extra["ect_acceptance"] = acceptance_flags.get(external_id, False)
+                apply_tfs_ect_acceptance(extra, acceptance_flags.get(external_id, False))
                 row.extra_json = extra
                 db.add(row)
 

@@ -45,6 +45,8 @@ export type ChangeRequest = {
   roadmapComment?: string | null
   ectResourceReservation?: boolean
   ectAcceptance?: boolean
+  ectAcceptanceManual?: boolean
+  ectAcceptanceTfs?: boolean
   hasUc?: boolean
   linkedEnvironments?: LinkedEnvironment[]
   errors: LinkedError[]

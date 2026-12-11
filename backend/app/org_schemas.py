@@ -148,6 +148,7 @@ class OrgUserBriefOut(BaseModel):
     status: Literal["active", "inactive", "deleted"]
     voiceOnly: bool = False
     voiceAdmin: bool = False
+    canExportZni: bool = False
     planningAccess: bool = False
     mustChangePassword: bool = False
     allowedPageKeys: list[str] = Field(default_factory=list)
@@ -235,6 +236,7 @@ class EmployeeIn(BaseModel):
     userIsAdmin: bool = False
     userVoiceOnly: bool = False
     userVoiceAdmin: bool = False
+    userCanExportZni: bool = False
     userPlanningAccess: bool = False
     departmentIds: list[int] = Field(default_factory=list)
     vacationOverlapEmployeeIds: list[int] | None = Field(
@@ -257,6 +259,7 @@ class EmployeeUpdateIn(BaseModel):
     userIsAdmin: bool | None = None
     userVoiceOnly: bool | None = None
     userVoiceAdmin: bool | None = None
+    userCanExportZni: bool | None = None
     userPlanningAccess: bool | None = None
     userPassword: str | None = None
     userMustChangePassword: bool | None = None

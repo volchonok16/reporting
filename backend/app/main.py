@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from app.app_access import can_manage_org, ensure_page_access, ensure_password_change_allowed, has_planning_access, is_roadmap_role, is_superadmin_user, is_voice_only, require_app_page, sync_board_denied_reason
+from app.app_access import can_export_zni, can_manage_org, ensure_page_access, ensure_password_change_allowed, has_planning_access, is_roadmap_role, is_superadmin_user, is_voice_only, require_app_page, sync_board_denied_reason
 from app.app_page_service import get_user_allowed_page_keys, is_other_user_employee, sync_app_pages
 from app.auth_service import login_with_app_user
 from app.auth_sessions import (
@@ -98,6 +98,7 @@ from app.product_service import load_products
 from app.business_value_service import update_business_value
 from app.roadmap_priority_service import update_roadmap_comment, update_roadmap_priority
 from app.digital_plan_service import load_digital_plan, update_digital_plan_has_uc
+from app.ect_acceptance import update_ect_acceptance
 from app.zni_external_data_service import update_zni_external_data
 from app.schemas import (
     AuthDefaultsOut,
@@ -108,6 +109,7 @@ from app.schemas import (
     RoadmapPriorityUpdateIn,
     DigitalPlanOut,
     DigitalPlanUcUpdateIn,
+    EctAcceptanceUpdateIn,
     ZniExternalDataUpdateIn,
     ChangeRequestOut,
     DashboardOut,
@@ -481,6 +483,7 @@ def auth_status(x_session_id: str | None = Header(default=None, alias="X-Session
     can_unlock_product_status = superadmin_flag
     can_sync_tfs = False if (voice_only_flag and not superadmin_flag) else _can_sync_tfs(auth, meta)
     can_manage_org_flag = False if (voice_only_flag and not superadmin_flag) else can_manage_org(meta)
+    can_export_zni_flag = False
     org_user_id = int(meta["org_user_id"]) if meta.get("org_user_id") else None
     org_employee_id: int | None = None
     org_employee_name: str | None = None
@@ -519,6 +522,11 @@ def auth_status(x_session_id: str | None = Header(default=None, alias="X-Session
                 if superadmin_flag
                 else (False if voice_only_flag else has_planning_access(db, meta))
             )
+            can_export_zni_flag = (
+                True
+                if superadmin_flag
+                else (False if voice_only_flag else can_export_zni(db, meta))
+            )
             if not can_unlock_product_status and org_user is not None and org_user.role == 100:
                 from app.status_office_schedule import admin_member_office_gids
 
@@ -528,6 +536,7 @@ def auth_status(x_session_id: str | None = Header(default=None, alias="X-Session
             close_db_session(db)
     else:
         planning_access_flag = can_manage_org_flag
+        can_export_zni_flag = can_manage_org_flag
     return TfsAuthStatusOut(
         authenticated=True,
         baseUrl=auth.base_url,
@@ -537,6 +546,7 @@ def auth_status(x_session_id: str | None = Header(default=None, alias="X-Session
         appRole=app_role,  # type: ignore[arg-type]
         canSyncTfs=can_sync_tfs,
         canManageOrg=can_manage_org_flag,
+        canExportZni=can_export_zni_flag,
         isSuperAdmin=superadmin_flag,
         canUnlockProductStatus=can_unlock_product_status,
         unlockableOfficeGids=unlockable_office_gids,
@@ -845,6 +855,30 @@ def patch_digital_plan_uc(
             db,
             external_id=external_id,
             has_uc=payload.hasUc,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    dashboard = load_change_requests(db, board_code=ALL_BOARDS_CODE, search=external_id)
+    item = next((row for row in dashboard.items if row.number == external_id), None)
+    if item is None:
+        raise HTTPException(status_code=404, detail="ЗНИ не найден после обновления")
+    return item
+
+
+@app.patch("/api/tasks/{external_id}/ect-acceptance", response_model=ChangeRequestOut)
+def patch_ect_acceptance(
+    external_id: str,
+    payload: EctAcceptanceUpdateIn,
+    db: Session = Depends(get_db),
+    _: dict = Depends(require_zni_access),
+) -> ChangeRequestOut:
+    try:
+        update_ect_acceptance(
+            db,
+            external_id=external_id,
+            ect_acceptance=payload.ectAcceptance,
+            clear_manual=payload.clearManual,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1859,8 +1893,10 @@ def export_report(
     tag_group: list[str] = Query(default=[]),
     export_scope: str = Query(default="filters"),
     _: str = Depends(require_pat),
-    __: dict = Depends(require_gov_access),
+    meta: dict = Depends(require_zni_access),
 ) -> Response:
+    if not can_export_zni(db, meta):
+        raise HTTPException(status_code=403, detail="Нет разрешения на выгрузку ЗНИ.")
     content, filename = export_xlsx(
         db,
         board_code=board,

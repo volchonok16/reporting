@@ -12,6 +12,7 @@ export type ZniColumnKey =
   | 'status'
   | 'quarter'
   | 'reservation'
+  | 'acceptance'
   | 'externalPriority'
   | 'externalCategory'
   | 'externalPlan'

@@ -38,7 +38,7 @@
 
 | Роль | Источник | Возможности |
 |------|----------|-------------|
-| `org_user_role=user` | `org_user.role=10` | Обычный доступ к разрешённым вкладкам; **не** admin API |
+| `org_user_role=user` | `org_user.role=10` | Обычный доступ к разрешённым вкладкам; **не** admin API; выгрузка ЗНИ только при `can_export_zni` |
 | `org_user_role=admin` | `role=100` | `canManageOrg`: Staffing admin, maintenance, sync TFS, … |
 | `org_user_role=superadmin` | `role=1000` (только БД) | Все вкладки + супервозможности статуса продукта (lock, состав офиса, **проекты/приоритеты офиса**, penalty) |
 | `auth_mode=pat` | PAT-сессия | Как admin для sync/org manage |
@@ -56,7 +56,7 @@
 
 | Page key | Типичные API |
 |----------|----------------|
-| `zni` | `/api/boards`, `/api/dashboard`, `/api/tasks/*` (кроме digital-plan для roadmap), `/api/export`, `/api/zni/categories` |
+| `zni` | `/api/boards`, `/api/dashboard`, `/api/tasks/*` (кроме digital-plan для roadmap), `/api/export` (+ `org_user.can_export_zni` или админ), `/api/zni/categories` |
 | `products` | `/api/products` |
 | `product-status-b2b` | `/api/product-status/b2b/*`, `/api/b2b-news/*`, `/api/revenue-activities/*` |
 | `gov-initiatives` | `/api/gov-initiatives/*` |

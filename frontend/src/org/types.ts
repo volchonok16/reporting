@@ -100,6 +100,7 @@ export type OrgUserBrief = {
   status: 'active' | 'inactive' | 'deleted'
   voiceOnly?: boolean
   voiceAdmin?: boolean
+  canExportZni?: boolean
   planningAccess?: boolean
   mustChangePassword?: boolean
   allowedPageKeys?: string[]

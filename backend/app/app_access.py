@@ -130,6 +130,21 @@ def has_planning_access(db: Session, meta: dict) -> bool:
     return "planning" in get_user_allowed_page_keys(db, int(org_user_id))
 
 
+def can_export_zni(db: Session, meta: dict) -> bool:
+    """Excel-выгрузка ЗНИ: админ/PAT или org_user.can_export_zni."""
+    if is_voice_only(meta) and not is_superadmin_user(meta):
+        return False
+    if can_manage_org(meta):
+        return True
+    org_user_id = meta.get("org_user_id")
+    if not org_user_id:
+        return False
+    from app.org_models import OrgUser
+
+    user = db.get(OrgUser, int(org_user_id))
+    return bool(user is not None and getattr(user, "can_export_zni", False))
+
+
 def ensure_password_change_allowed(meta: dict, request: Request | None = None) -> None:
     """Блокирует API, пока не сменён временный пароль (кроме allowlist)."""
     if not meta.get("must_change_password"):

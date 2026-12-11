@@ -43,6 +43,7 @@ type WorkbookAppProps = {
   appRole: AppRole
   canSyncTfs: boolean
   canManageOrg: boolean
+  canExportZni: boolean
   isSuperAdmin: boolean
   unlockableOfficeGids: string[]
   voiceOnly: boolean
@@ -62,6 +63,7 @@ export default function WorkbookApp({
   appRole,
   canSyncTfs,
   canManageOrg,
+  canExportZni,
   isSuperAdmin,
   unlockableOfficeGids,
   voiceOnly,
@@ -252,7 +254,11 @@ export default function WorkbookApp({
 
       <div className="workbook-content">
         {activeSheet === 'zni' ? (
-          <Dashboard canSyncTfs={canSyncTfs} canManageOrg={canManageOrg} />
+          <Dashboard
+            canSyncTfs={canSyncTfs}
+            canManageOrg={canManageOrg}
+            canExportZni={canExportZni}
+          />
         ) : activeSheet === 'products' ? (
           <Products canSyncTfs={canSyncTfs} />
         ) : activeSheet === 'roadmap' ? (

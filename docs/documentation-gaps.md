@@ -85,14 +85,9 @@ Workbook (ЗНИ, B2B, Staffing, Планирование, Voice) отражён
 
 ---
 
-### 5. Поле `extra_json.ect_acceptance` — в коде, нет в docs
+### 5. ~~Поле `extra_json.ect_acceptance`~~ — закрыто
 
-| Где в коде | Docs |
-|------------|------|
-| `sync_service.py`, `ect_acceptance.py`, `report_service.py` | **нет** в glossary / data-dictionary |
-| `TFS_ECT_ACCEPTANCE_TYPE_VALUES` в `config.py` | нет в glossary § env, не в docker-compose |
-
-**Действие:** добавить в glossary (таблица `extra_json`) и data-dictionary.
+Описано в glossary / data-dictionary; UI колонка «Приемка ЕЦТ» + ручной override `ect_acceptance_manual`.
 
 ---
 
@@ -198,7 +193,7 @@ Workbook (ЗНИ, B2B, Staffing, Планирование, Voice) отражён
 - [x] README: ссылка на auth-and-roles, MinIO private
 - [x] glossary / database-overview / docker: сессии, ACL, SSO, фото
 - [ ] database-overview: актуальный счётчик таблиц + views
-- [ ] glossary + data-dictionary: `ect_acceptance`, `TFS_ECT_ACCEPTANCE_TYPE_VALUES`
+- [x] glossary + data-dictionary: `ect_acceptance`, `ect_acceptance_manual`, `TFS_ECT_ACCEPTANCE_TYPE_VALUES`
 - [ ] сверить UI roadmap (Staffing) с [auth-and-roles.md](auth-and-roles.md)
 
 ### Средний объём (полдня)

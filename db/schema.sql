@@ -389,6 +389,7 @@ CREATE TABLE org_user (
     status          SMALLINT     NOT NULL DEFAULT 10,
     voice_only      BOOLEAN      NOT NULL DEFAULT FALSE,
     voice_admin     BOOLEAN      NOT NULL DEFAULT FALSE,
+    can_export_zni  BOOLEAN      NOT NULL DEFAULT FALSE,
     must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW()

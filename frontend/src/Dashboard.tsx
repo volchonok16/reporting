@@ -8,6 +8,7 @@ import {
   type ZniColumnKey,
   type ZniColumnWidths,
 } from './zniColumnResize'
+import { EctAcceptanceField } from './EctAcceptanceField'
 
 type ZniCategory = {
   id: number
@@ -78,6 +79,9 @@ type ChangeRequest = {
   businessGoal?: string | null
   businessValue?: number | null
   ectResourceReservation?: boolean
+  ectAcceptance?: boolean
+  ectAcceptanceManual?: boolean
+  ectAcceptanceTfs?: boolean
   linkedEnvironments?: LinkedEnvironment[]
   errors: LinkedError[]
   externalPriority?: string | null
@@ -196,7 +200,7 @@ function itemRowKey(item: ChangeRequest): string {
 }
 
 function tableColumnCount(allBoards: boolean, externalFieldsVisible: boolean): number {
-  return (allBoards ? 9 : 8) + (externalFieldsVisible ? 7 : 0)
+  return (allBoards ? 10 : 9) + (externalFieldsVisible ? 7 : 0)
 }
 
 type ColumnMenuOption = {
@@ -957,9 +961,14 @@ function isMetricFilter(value: string | undefined): value is MetricFilter {
 type DashboardProps = {
   canSyncTfs?: boolean
   canManageOrg?: boolean
+  canExportZni?: boolean
 }
 
-export default function Dashboard({ canSyncTfs = false, canManageOrg = false }: DashboardProps) {
+export default function Dashboard({
+  canSyncTfs = false,
+  canManageOrg = false,
+  canExportZni = false,
+}: DashboardProps) {
   const savedUi = loadDashboardUiState()
   const defaultQuarter = currentQuarterIsoRange()
   const [boards, setBoards] = useState<Board[]>([])
@@ -1285,6 +1294,7 @@ export default function Dashboard({ canSyncTfs = false, canManageOrg = false }: 
   }
 
   const handleExport = async (scope: 'filters' | 'overdue' | 'all') => {
+    if (!canExportZni) return
     setExportMenuOpen(false)
     setExporting(true)
     const toastId = notifyLoading('Подготовка выгрузки…', 'dashboard-export')
@@ -1346,6 +1356,56 @@ export default function Dashboard({ canSyncTfs = false, canManageOrg = false }: 
       notifyProblem(err, 'Ошибка сохранения')
     } finally {
       setSavingBusinessValueId(null)
+    }
+  }
+
+  const saveEctAcceptance = async (
+    item: ChangeRequest,
+    next: boolean | null,
+    clearManual = false,
+  ) => {
+    if (isErrorRow(item)) return
+    const current = item.ectAcceptance === true
+    if (!clearManual && next === current && item.ectAcceptanceManual) return
+    if (!clearManual && next === current && !item.ectAcceptanceManual) {
+      /* first manual save of the same value still marks as manual */
+    }
+    const saveKey = `${item.number}:ectAcceptance`
+    setSavingExternalKey(saveKey)
+    try {
+      const body = clearManual
+        ? { clearManual: true, ectAcceptance: null }
+        : { ectAcceptance: next === true }
+      const response = await apiFetch(`/api/tasks/${encodeURIComponent(item.number)}/ect-acceptance`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (!response.ok) {
+        const text = await response.text()
+        throw new Error(text || 'Не удалось сохранить Приемка ЕЦТ')
+      }
+      const updated = (await response.json()) as ChangeRequest
+      setData((currentData) => {
+        if (!currentData) return currentData
+        return {
+          ...currentData,
+          items: currentData.items.map((row) =>
+            row.number === updated.number
+              ? {
+                  ...row,
+                  ectAcceptance: updated.ectAcceptance === true,
+                  ectAcceptanceManual: updated.ectAcceptanceManual === true,
+                  ectAcceptanceTfs: updated.ectAcceptanceTfs === true,
+                }
+              : row,
+          ),
+        }
+      })
+    } catch (err) {
+      notifyProblem(err, 'Ошибка сохранения')
+    } finally {
+      setSavingExternalKey(null)
     }
   }
 
@@ -1557,12 +1617,20 @@ export default function Dashboard({ canSyncTfs = false, canManageOrg = false }: 
               type="button"
               className="btn-primary"
               aria-expanded={exportMenuOpen}
-              onClick={() => setExportMenuOpen((open) => !open)}
-              disabled={syncing || exporting}
+              onClick={() => {
+                if (!canExportZni) return
+                setExportMenuOpen((open) => !open)
+              }}
+              disabled={syncing || exporting || !canExportZni}
+              title={
+                canExportZni
+                  ? undefined
+                  : 'Нет разрешения на выгрузку ЗНИ. Выдаётся в карточке сотрудника.'
+              }
             >
               {exporting ? 'Выгрузка…' : 'Выгрузить'}
             </button>
-            {exportMenuOpen ? (
+            {exportMenuOpen && canExportZni ? (
               <div className="zni-export-menu-panel" role="menu">
                 <button
                   type="button"
@@ -1677,6 +1745,7 @@ export default function Dashboard({ canSyncTfs = false, canManageOrg = false }: 
                 <col className="col-status" style={colStyle('status')} />
                 <col className="col-quarter" style={colStyle('quarter')} />
                 <col className="col-reservation" style={colStyle('reservation')} />
+                <col className="col-acceptance" style={colStyle('acceptance')} />
                 {externalFieldsVisible ? (
                   <>
                     <col className="col-external-priority" style={colStyle('externalPriority')} />
@@ -1770,6 +1839,13 @@ export default function Dashboard({ canSyncTfs = false, canManageOrg = false }: 
                     filterOptions={ECT_FILTER_OPTIONS}
                     filterValue={ectReservationFilter}
                     onFilterChange={setEctReservationFilter}
+                  />
+                  <PlainColumnHeader
+                    label="Приемка ЕЦТ"
+                    title="Связь с типом «Приемка ЕЦТ» в TFS. Ручное изменение подсвечивается; синк TFS не затирает ручное значение."
+                    columnKey="acceptance"
+                    columnWidth={columnWidths.acceptance}
+                    onColumnResize={handleColumnResize}
                   />
                   {externalFieldsVisible ? (
                     <>
@@ -1926,6 +2002,21 @@ export default function Dashboard({ canSyncTfs = false, canManageOrg = false }: 
                         className={`cell-reservation${item.ectResourceReservation ? ' cell-reservation-yes' : ' cell-reservation-no'}`}
                       >
                         {formatEctReservation(item.ectResourceReservation)}
+                      </td>
+                      <td className="cell-acceptance">
+                        {!isErrorRow(item) ? (
+                          <EctAcceptanceField
+                            itemNumber={item.number}
+                            value={item.ectAcceptance === true}
+                            manual={item.ectAcceptanceManual === true}
+                            tfsValue={item.ectAcceptanceTfs === true}
+                            saving={savingExternalKey === `${item.number}:ectAcceptance`}
+                            onChange={(next) => void saveEctAcceptance(item, next)}
+                            onReset={() => void saveEctAcceptance(item, null, true)}
+                          />
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       {externalFieldsVisible ? (
                         <>

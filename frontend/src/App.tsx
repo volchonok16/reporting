@@ -13,6 +13,7 @@ export default function App() {
   const [appRole, setAppRole] = useState<AppRole>('full')
   const [canSyncTfs, setCanSyncTfs] = useState(false)
   const [canManageOrg, setCanManageOrg] = useState(false)
+  const [canExportZni, setCanExportZni] = useState(false)
   const [isSuperAdmin, setIsSuperAdmin] = useState(false)
   const [unlockableOfficeGids, setUnlockableOfficeGids] = useState<string[]>([])
   const [voiceOnly, setVoiceOnly] = useState(false)
@@ -37,6 +38,7 @@ export default function App() {
         appRole?: AppRole
         canSyncTfs?: boolean
         canManageOrg?: boolean
+        canExportZni?: boolean
         isSuperAdmin?: boolean
         unlockableOfficeGids?: string[]
         voiceOnly?: boolean
@@ -62,6 +64,7 @@ export default function App() {
       setAppRole(data.appRole === 'roadmap' ? 'roadmap' : 'full')
       setCanSyncTfs(Boolean(data.canSyncTfs))
       setCanManageOrg(Boolean(data.canManageOrg))
+      setCanExportZni(Boolean(data.canExportZni))
       setIsSuperAdmin(Boolean(data.isSuperAdmin))
       setUnlockableOfficeGids(
         Array.isArray(data.unlockableOfficeGids) ? data.unlockableOfficeGids : [],
@@ -141,6 +144,7 @@ export default function App() {
           appRole={appRole}
           canSyncTfs={canSyncTfs}
           canManageOrg={canManageOrg}
+          canExportZni={canExportZni}
           isSuperAdmin={isSuperAdmin}
           unlockableOfficeGids={unlockableOfficeGids}
           voiceOnly={voiceOnly}
