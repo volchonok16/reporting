@@ -10,8 +10,10 @@ import { canContain, Document, tr, valueEquals } from '#core';
 import { TEXT_STYLE_KEYS } from '#core';
 import type { BlendMode, Color, ComponentPropDef, GridTrack, ConstraintType, Effect, LayoutGrid, LetterSpacing, LineCap, LineHeight, NodeId, NodeProps, NodeType, Paint, PropBinding, PropKey, Sizing, StrokeCap, TextRun, TextRunStyle, Transaction, VectorNetwork, VectorPath, VectorPoint } from '#core';
 import { networkPaths, ringLoops, strokeChains } from '#geometry';
-import { ensureLayerKeys, markOverrides, sourceOf, syncComponents, wouldCreateCycle } from '#components';
+import { ensureLayerKeys, markOverrides, parseFontStyle, resolveVariables, sourceOf, syncComponents, wouldCreateCycle } from '#components';
 import type { FigArchive } from './archive.ts';
+import { FigVariables, figmaAssetKey } from './variables.ts';
+export { parseFontStyle } from '#components';
 
 type Fig = Record<string, any>;
 
@@ -27,10 +29,12 @@ export interface FigImportResult {
   fonts: Set<string>;
   /** Pictures the file refers to but does not contain. */
   missingImages: number;
+  missingImageLayers: Set<NodeId>;
   /** Components made, and instances linked to them (or left as frames: their component is not in the file). */
   components: number;
   instances: number;
   unlinked: number;
+  unlinkedLayers: NodeId[];
   /** Styles of colour, text, effects and grids. */
   styles: number;
 }
@@ -73,25 +77,6 @@ const BLENDS = new Set<string>(['PASS_THROUGH', 'NORMAL', 'DARKEN', 'MULTIPLY', 
 // Figma calls Plus darker and Plus lighter «linear burn» and «linear dodge» inside its files.
 const PLUS: Record<string, BlendMode> = { LINEAR_BURN: 'PLUS_DARKER', LINEAR_DODGE: 'PLUS_LIGHTER', PLUS_DARKER: 'PLUS_DARKER', PLUS_LIGHTER: 'PLUS_LIGHTER' };
 const blend = (v: unknown): BlendMode | undefined => (typeof v === 'string' ? (BLENDS.has(v) ? (v as BlendMode) : PLUS[v]) : undefined);
-
-/** Font style name → weight and italic ("Semi Bold Italic" → 600, true). */
-export function parseFontStyle(style: string | undefined): { weight: number; italic: boolean } {
-  const s = (style ?? 'Regular').toLowerCase().replace(/[\s_-]+/g, '');
-  const italic = /italic|oblique/.test(s);
-  const table: [RegExp, number][] = [
-    [/hairline|thin/, 100],
-    [/extralight|ultralight/, 200],
-    [/semibold|demibold/, 600],
-    [/extrabold|ultrabold/, 800],
-    [/black|heavy/, 900],
-    [/light/, 300],
-    [/medium/, 500],
-    [/bold/, 700],
-  ];
-  const found = table.find(([re]) => re.test(s));
-  const numeric = /(\d{3})/.exec(s);
-  return { weight: found ? found[1] : numeric ? Number(numeric[1]) : 400, italic };
-}
 
 function mimeOf(bytes: Uint8Array): string {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
@@ -254,6 +239,7 @@ class Converter {
   private readonly message: Fig;
   private readonly archive: FigArchive;
   private readonly tx: Transaction;
+  readonly variables: FigVariables;
   private readonly children = new Map<string, Fig[]>();
   private readonly images = new Map<string, string>();
   private readonly byGuid = new Map<string, Fig>();
@@ -275,9 +261,11 @@ class Converter {
   components = 0;
   linked = 0;
   unlinked = 0;
+  readonly unlinkedLayers: NodeId[] = [];
   readonly skipped = new Map<string, number>();
   readonly fonts = new Set<string>();
   missingImages = 0;
+  readonly missingImageLayers = new Set<NodeId>();
   count = 0;
   /** A FigJam board (FEAT-086): stickies, shapes with text and connectors become the board's own objects. */
   board = false;
@@ -292,6 +280,7 @@ class Converter {
     this.archive = archive;
     this.message = archive.message;
     this.tx = tx;
+    this.variables = new FigVariables(tx, (kind) => this.skip(kind));
     const nodes = (this.message.nodeChanges ?? []) as Fig[];
     for (const n of nodes) {
       if (n.phase === 'REMOVED') continue;
@@ -335,6 +324,7 @@ class Converter {
   page(n: Fig, root: NodeId): void {
     const bg = n.backgroundColor ? color(n.backgroundColor) : null;
     const id = this.tx.create('PAGE', root, { name: n.name || tr('Страница'), ...(bg ? { backgroundColor: { ...bg, a: 1 } } : {}) });
+    this.variables.bind(n, id);
     for (const c of this.children.get(key(n.guid)) ?? []) this.node(c, id, null);
   }
 
@@ -592,12 +582,13 @@ class Converter {
 
   /** Builds a layer and what is inside; `parentFig` — the Figma parent when it is a frame. */
   private node(n: Fig, parent: NodeId, parentFig: Fig | null): void {
-    if (n.phase === 'REMOVED') return;
+    if (n.phase === 'REMOVED' || n.type === 'VARIABLE_SET' || n.type === 'VARIABLE') return;
     // Figma keeps a style as a hidden layer carrying its values: ours is a style of the file.
     if (n.styleType && this.rootId) {
       this.style(n);
       return;
     }
+    const missingBefore = this.missingImages;
     const inStack = !!parentFig && (parentFig.stackMode === 'HORIZONTAL' || parentFig.stackMode === 'VERTICAL' || parentFig.stackMode === 'GRID');
     const base = { ...this.common(n), ...(inStack ? this.childLayout(n, parentFig!) : {}) };
     const fills = this.paints(n.fillPaints);
@@ -684,7 +675,8 @@ class Converter {
         break;
       }
       case 'TEXT':
-        id = this.text(n, parent, { ...base, fills, effects });
+        // Keep a disabled outline and its token without adding an outline to the text.
+        id = this.text(n, parent, { ...base, fills, effects, ...(n.strokeWeight === 0 ? this.strokes(n, false) : {}) });
         break;
       // Figma's slices come over as slices (step 9), exported as PNG 1x until set otherwise.
       case 'SLICE':
@@ -714,9 +706,13 @@ class Converter {
         return;
     }
     if (!id) return;
+    if (this.missingImages > missingBefore) this.missingImageLayers.add(id);
     this.count++;
     if (n.guid && n.guid.sessionID >= 0) this.ours.set(key(n.guid), id);
     this.noteStyles(n, id);
+    const assetKey = figmaAssetKey(n);
+    if (assetKey && (n.type === 'SYMBOL' || n.isStateGroup)) this.tx.set(id, 'figmaAssetKey', assetKey);
+    if (n.type !== 'INSTANCE') this.variables.bind(n, id);
     if (n.overrideKey) {
       const list = this.byOverrideKey.get(key(n.overrideKey)) ?? [];
       list.push(id);
@@ -738,7 +734,7 @@ class Converter {
       this.skip(`style ${String(n.styleType)}`);
       return;
     }
-    const props: Partial<NodeProps> = { name: String(n.name ?? ''), styleType: type };
+    const props: Partial<NodeProps> = { name: String(n.name ?? ''), styleType: type, figmaAssetKey: figmaAssetKey(n) };
     if (n.styleDescription || n.description) props.description = String(n.styleDescription ?? n.description);
     if (type === 'FILL') props.fills = this.paints(n.fillPaints);
     else if (type === 'EFFECT') props.effects = this.effects(n.effects, false);
@@ -935,6 +931,9 @@ class Converter {
         const parent = doc.parent(it.id)!;
         const props = structuredClone(doc.store.record(it.id)!.props) as Partial<NodeProps>;
         const frame = tx.create('FRAME', parent, { ...props, fills: this.paints(it.fig.fillPaints), strokes: [], clipsContent: false }, { after: it.id });
+        this.variables.bind(it.fig, frame);
+        this.unlinkedLayers.push(frame);
+        if (this.missingImageLayers.delete(it.id)) this.missingImageLayers.add(frame);
         tx.delete(it.id);
         if (it.fig.guid) this.ours.set(key(it.fig.guid), frame);
         continue;
@@ -962,6 +961,11 @@ class Converter {
       const values = this.propValues(fig.componentPropAssignments);
       if (values) own.propValues = values;
       this.apply(id, own, changed);
+      for (const prop of this.variables.bind(fig, id)) {
+        const keys = changed.get(id) ?? new Set<PropKey>();
+        keys.add(prop);
+        changed.set(id, keys);
+      }
       for (const o of (fig.symbolData?.symbolOverrides ?? []) as Fig[]) {
         const swap = this.component(o.overriddenSymbolID ?? o.symbolData?.symbolID);
         if (!swap) continue;
@@ -1353,14 +1357,16 @@ function letterSpacing(v: Fig | undefined): LetterSpacing | null {
 /** Builds our document from a read .fig. */
 export function convertFig(archive: FigArchive, name: string, board = false): FigImportResult {
   const doc = new Document();
-  const out: Omit<FigImportResult, 'doc'> = { count: 0, skipped: new Map(), fonts: new Set(), missingImages: 0, components: 0, instances: 0, unlinked: 0, styles: 0 };
+  const out: Omit<FigImportResult, 'doc'> = { count: 0, skipped: new Map(), fonts: new Set(), missingImages: 0, missingImageLayers: new Set(), components: 0, instances: 0, unlinked: 0, unlinkedLayers: [], styles: 0 };
   doc.transact(
     (tx) => {
       const root = tx.createRoot(name);
       const c = new Converter(archive, tx);
       c.rootId = root;
+      c.variables.import((archive.message.nodeChanges ?? []) as Fig[], root);
       c.board = board;
       if (board) tx.update(root, { fileKind: 'BOARD', boardAuthors: true });
+      else tx.set(root, 'figmaDesignImport', true);
       const figRoot = c.root();
       const pages = figRoot ? c.pagesOf(figRoot) : [];
       if (pages.length === 0) tx.create('PAGE', root, { name: tr('Страница 1') });
@@ -1369,7 +1375,9 @@ export function convertFig(archive: FigArchive, name: string, board = false): Fi
       if (hidden.length) c.libraryPage(hidden, root);
       // Styles first: instances then take the bindings from their components.
       c.bindStyles();
+      c.variables.resolve();
       c.linkInstances();
+      resolveVariables(doc, tx);
       c.linkConnectors();
       out.board = { stickies: c.stickies, shapes: c.shapes, connectors: c.connectors };
       out.count = c.count;
@@ -1377,9 +1385,11 @@ export function convertFig(archive: FigArchive, name: string, board = false): Fi
       out.components = c.components;
       out.instances = c.linked;
       out.unlinked = c.unlinked;
+      out.unlinkedLayers = c.unlinkedLayers;
       out.skipped = c.skipped;
       out.fonts = c.fonts;
       out.missingImages = c.missingImages;
+      out.missingImageLayers = c.missingImageLayers;
     },
     { undoable: false },
   );

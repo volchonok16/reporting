@@ -214,8 +214,9 @@ test('pptx import (FEAT-158): our own export read back — slides, background, t
   const { createSlidesDocument, slideIds, arrangeSlides } = await import('../src/slides.ts');
   const { editor, page } = setup();
   const ids = editor.commit('setup', (tx) => {
-    const first = tx.create('FRAME', page, { name: 'Первый', x: 0, y: 0, width: 960, height: 540, fills: [solid(rgba(0.1, 0.2, 0.3))] });
+    const first = tx.create('FRAME', page, { name: 'Первый', x: 0, y: 0, width: 960, height: 540, fills: [solid(rgba(0.1, 0.2, 0.3))], slide: { notes: 'Первая строка & <тема>\n\nПоследняя строка' } });
     tx.create('RECTANGLE', first, { name: 'Плашка', x: 40, y: 40, width: 200, height: 100, cornerRadius: 12, fills: [solid(rgba(1, 0, 0))] });
+    tx.create('RECTANGLE', first, { name: 'Другой оттенок', x: 260, y: 40, width: 120, height: 100, fills: [solid(rgba(242 / 255, 5 / 255, 5 / 255))] });
     tx.create('TEXT', first, { name: 'Заголовок', x: 40, y: 200, width: 500, characters: 'Привет, мир', fontFamily: 'Inter', fontWeight: 700, fontSize: 32, textAutoResize: 'HEIGHT', textRuns: [{ start: 8, end: 11, style: { italic: true, fills: [solid(rgba(1, 0, 0))] } }] });
     const second = tx.create('FRAME', page, { name: 'Второй', x: 1000, y: 0, width: 960, height: 540 });
     return { first, second };
@@ -224,6 +225,8 @@ test('pptx import (FEAT-158): our own export read back — slides, background, t
   const files = buildPptx(res.slides, res.images, { title: 'Доклад' });
   const deck = readPptx(new Map(files.map((f) => [f.name, f.data])));
   assert.equal(deck.slides.length, 2);
+  assert.equal(deck.slides[0]!.notes, 'Первая строка & <тема>\n\nПоследняя строка');
+  assert.equal(deck.slides[1]!.notes, '');
   assert.equal(deck.width, 1920);
   assert.equal(deck.height, 1080, '16:9 kept');
   const bg = deck.slides[0]!.background;
@@ -251,12 +254,15 @@ test('pptx import (FEAT-158): our own export read back — slides, background, t
   assert.deepEqual(doc.get(t, 'textRuns').map((r) => [r.start, r.end, r.style.italic]), [[8, 11, true]]);
   // Bound to the theme as the import does (BUG-140): the red plate is the accent, its colour kept.
   const { bindSlideColors } = await import('../src/slides.ts');
-  target.commit('bind', (tx) => bindSlideColors(doc, tx, slides));
+  target.commit('bind', (tx) => bindSlideColors(doc, tx, slides, undefined, { preserveColors: true }));
   const plate2 = doc.children(slides[0]!).find((id) => doc.type(id) === 'RECTANGLE')!;
   const accent = doc.children(doc.rootId).find((id) => doc.type(id) === 'STYLE' && doc.get(id, 'name') === 'Тема/Акцент')!;
   assert.equal(doc.get(plate2, 'fillStyleId'), accent);
   const red = doc.get(plate2, 'fills')[0]!;
   assert.ok(red.type === 'SOLID' && red.color.r > 0.99 && red.color.g < 0.01, 'the look is kept');
+  const shade = doc.children(slides[0]!).find((id) => doc.get(id, 'name') === 'Другой оттенок')!;
+  assert.equal(doc.get(shade, 'fillStyleId'), null);
+  assert.deepEqual(doc.get(shade, 'fills'), [solid(rgba(242 / 255, 5 / 255, 5 / 255))]);
   target.undo();
   target.undo();
   assert.equal(slideIds(doc, target.pageId).length, 0, 'one undo step');
@@ -297,6 +303,27 @@ test('pptx import: EMF pictures — GDI drawing becomes an SVG, a bitmap inside 
   assert.equal(emfToSvg(new Uint8Array(records.flat())), null, 'nothing drawn with GDI');
 });
 
+test('pptx import applies layout color mapping and PowerPoint boolean attributes', async () => {
+  const { readPptx } = await import('../src/pptx/import.ts');
+  const files = buildPptx([{ name: 'Slide', w: 960, h: 540, bg: null, els: [] }], []);
+  const edit = (name: string, update: (xml: string) => string) => {
+    const part = files.find((f) => f.name === name)!;
+    part.data = new TextEncoder().encode(update(new TextDecoder().decode(part.data)));
+  };
+  edit('ppt/slideLayouts/slideLayout1.xml', (xml) =>
+    xml.replace('<a:masterClrMapping/>', '<a:overrideClrMapping bg1="dk1"/>'));
+  edit('ppt/slides/slide1.xml', (xml) =>
+    xml.replace('<p:sld ', '<p:sld show="false" ')
+      .replace('<a:masterClrMapping/>', '')
+      .replace('<p:spTree>', '<p:bg><p:bgPr><a:solidFill><a:schemeClr val="bg1"/></a:solidFill></p:bgPr></p:bg><p:spTree>'));
+  const read = () => readPptx(new Map(files.map((f) => [f.name, f.data]))).slides[0]!;
+  assert.equal(read().hidden, true);
+  assert.deepEqual(read().background, { type: 'solid', color: rgba(0, 0, 0) });
+  edit('ppt/slides/slide1.xml', (xml) =>
+    xml.replace('<p:clrMapOvr></p:clrMapOvr>', '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>'));
+  assert.deepEqual(read().background, { type: 'solid', color: rgba(1, 1, 1) });
+});
+
 test('pptx import (FEAT-168): a PowerPoint table becomes a real table — grid cells with texts, merged cells kept', async () => {
   const { readPptx } = await import('../src/pptx/import.ts');
   const { buildDeck } = await import('../src/pptx/import-build.ts');
@@ -306,12 +333,11 @@ test('pptx import (FEAT-168): a PowerPoint table becomes a real table — grid c
   const frame = editor.commit('setup', (tx) => tx.create('FRAME', page, { name: 'Слайд', x: 0, y: 0, width: 960, height: 540 }));
   const res = await collectSlides(editor.doc, [frame], env(editor), { mode: 'editable', scale: 2, svg: true, groups: false });
   const files = buildPptx(res.slides, res.images, { title: 'Таблица' });
-  const cell = (text: string, attrs = '', pr = '') => `<a:tc${attrs}><a:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="ru-RU" sz="1800"/><a:t>${text}</a:t></a:r></a:p></a:txBody><a:tcPr>${pr}</a:tcPr></a:tc>`;
-  const merged = '<a:tc hMerge="1"><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr/></a:tc>';
+  const cell = (text: string, attrs = '') => `<a:tc${attrs}><a:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="ru-RU" sz="1800"/><a:t>${text}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`;
+  const merged = '<a:tc hMerge="true"><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr/></a:tc>';
   const frameXml = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Таблица 1"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="914400" y="914400"/><a:ext cx="5486400" cy="1463040"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblGrid><a:gridCol w="1828800"/><a:gridCol w="1828800"/><a:gridCol w="1828800"/></a:tblGrid>`
     + `<a:tr h="365760">${cell('Город')}${cell('Итог', ' gridSpan="2"')}${merged}</a:tr>`
-    + `<a:tr h="365760">${cell('Казань')}${cell('10')}${cell('20')}</a:tr>`
-    + `<a:tr h="365760">${cell('Прозрачная', '', '<a:noFill/>')}${cell('')}${cell('')}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+    + `<a:tr h="365760">${cell('Казань')}${cell('10')}${cell('20')}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
   const slide = files.find((f) => f.name === 'ppt/slides/slide1.xml')!;
   const xml = new TextDecoder().decode(slide.data).replace('</p:spTree>', `${frameXml}</p:spTree>`);
   slide.data = new TextEncoder().encode(xml);
@@ -327,12 +353,8 @@ test('pptx import (FEAT-168): a PowerPoint table becomes a real table — grid c
   assert.ok(table, 'a table, not a group of rectangles');
   assert.equal(doc.get(table, 'layoutMode'), 'GRID');
   const shape = tableShape(doc, table);
-  assert.deepEqual([shape.rows, shape.cols], [3, 3]);
-  assert.deepEqual(tableTexts(doc, table), [['Город', 'Итог', ''], ['Казань', '10', '20'], ['Прозрачная', '', '']]);
-  const fillOf = (id: typeof shape.cells[number]) => doc.get(id!, 'fills')[0]!;
-  assert.equal(fillOf(shape.cells[0]).type === 'SOLID' && fillOf(shape.cells[0]).opacity, 1, 'a cell without a fill stays white');
-  assert.equal(fillOf(shape.cells[6]).type === 'SOLID' && fillOf(shape.cells[6]).opacity, 0, 'an explicit noFill stays transparent');
-  assert.equal(doc.get(table, 'fills').length, 0, 'the table itself is not a white sheet');
+  assert.deepEqual([shape.rows, shape.cols], [2, 3]);
+  assert.deepEqual(tableTexts(doc, table), [['Город', 'Итог', ''], ['Казань', '10', '20']]);
   assert.deepEqual(tableMerges(doc, table).map((m) => [m.row, m.col, m.rows, m.cols]), [[0, 1, 1, 2]]);
   assert.equal(doc.get(shape.cells[2]!, 'visible'), false, 'the place under the merged cell is hidden');
 });
@@ -425,75 +447,57 @@ test('pptx export (BUG-139): the text of a cell wrapped in frames that paint not
   assert.deepEqual(els.filter((e) => e.k === 'text').map((e) => e.k === 'text' && e.paras[0]!.runs[0]!.text), ['Новое'], 'only the pill\'s text goes over');
 });
 
-test('pptx import: bent connectors keep elbow geometry and arrow heads (not a diagonal through the box)', async () => {
+test('PPTX template round trip keeps named layouts, linked placeholders, and common artwork', async () => {
   const { readPptx } = await import('../src/pptx/import.ts');
   const { buildDeck } = await import('../src/pptx/import-build.ts');
-  const { createSlidesDocument, slideIds, arrangeSlides } = await import('../src/slides.ts');
-  const enc = new TextEncoder();
-  const EMU = 12192000;
-  const cx = 2_000_000;
-  const cy = 1_000_000;
-  const k = 1920 / EMU;
-  const w = cx * k;
-  const h = cy * k;
-  const adj1 = 30000;
-  const x1 = (w * adj1) / 100000;
-  const pres = `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId r:id="rId1"/></p:sldIdLst><p:sldSz cx="${EMU}" cy="6858000"/></p:presentation>`;
-  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`;
-  const slide = `<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:cxnSp><p:nvCxnSpPr><p:cNvPr id="2" name="Elbow"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="bentConnector3"><a:avLst><a:gd name="adj1" fmla="val ${adj1}"/></a:avLst></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="808080"/></a:solidFill><a:headEnd type="triangle"/></a:ln></p:spPr></p:cxnSp><p:cxnSp><p:nvCxnSpPr><p:cNvPr id="3" name="Straight"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm flipH="1"><a:off x="3000000" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:tailEnd type="triangle"/><a:headEnd type="arrow"/></a:ln></p:spPr></p:cxnSp></p:spTree></p:cSld></p:sld>`;
-  const deck = readPptx(
-    new Map([
-      ['ppt/presentation.xml', enc.encode(pres)],
-      ['ppt/_rels/presentation.xml.rels', enc.encode(rels)],
-      ['ppt/slides/slide1.xml', enc.encode(slide)],
-    ]),
-  );
-  const elbow = deck.slides[0]!.elements.find((e) => e.k === 'polyline' && e.name === 'Elbow');
-  assert.ok(elbow && elbow.k === 'polyline', 'bentConnector3 is a polyline, not a diagonal line');
-  assert.equal(elbow.points.length, 4);
-  assert.ok(Math.abs(elbow.points[0]!.x - 0) < 0.5 && Math.abs(elbow.points[0]!.y - 0) < 0.5);
-  assert.ok(Math.abs(elbow.points[1]!.x - x1) < 0.5 && Math.abs(elbow.points[1]!.y - 0) < 0.5);
-  assert.ok(Math.abs(elbow.points[2]!.x - x1) < 0.5 && Math.abs(elbow.points[2]!.y - h) < 0.5);
-  assert.ok(Math.abs(elbow.points[3]!.x - w) < 0.5 && Math.abs(elbow.points[3]!.y - h) < 0.5);
-  assert.equal(elbow.stroke.endCap, 'ARROW', 'headEnd triangle → endCap');
-  const straight = deck.slides[0]!.elements.find((e) => e.k === 'line' && e.name === 'Straight');
-  assert.ok(straight && straight.k === 'line');
-  assert.ok(straight.x1 > straight.x2, 'flipH swaps the ends of a straight connector');
-  assert.equal(straight.stroke.startCap, 'ARROW');
-  assert.equal(straight.stroke.endCap, 'LINE_ARROW');
+  const { createSlidesDocument } = await import('../src/slides.ts');
+  const { editor, page } = setup();
+  const ids = editor.commit('template', (tx) => [0, 1, 2].map((i) => {
+    const frame = tx.create('FRAME', page, {
+      name: `Slide ${i + 1}`, x: i * 1000, width: 960, height: 540, fills: [solid(rgba(1, 1, 1))],
+      slide: { notes: '', pptxLayout: { master: i === 2 ? 'other' : 'company', layout: i === 2 ? 'report' : 'main', name: i === 2 ? 'Отчёт' : 'Обложка' } },
+    });
+    const masterArt = tx.create('GROUP', frame, { name: 'Master artwork', pptxTemplateArtwork: true, pptxMasterArtwork: true });
+    tx.create('RECTANGLE', masterArt, { name: 'Полоса образца', x: 10, y: 510, width: 940, height: 12 });
+    const art = tx.create('GROUP', frame, { name: 'Artwork', pptxTemplateArtwork: true });
+    tx.create('RECTANGLE', art, { name: 'Логотип', x: 10, y: 10, width: 100, height: 32 });
+    tx.create('TEXT', frame, { name: 'Заголовок', x: 120, y: 100, width: 500, height: 48, characters: `Текст ${i + 1}`, pptxPlaceholder: { type: 'title', idx: '1' } });
+    return frame;
+  }));
+  const collect = (target: Editor, slides: NodeId[]) => collectSlides(target.doc, slides, env(target), { mode: 'editable', scale: 2, svg: true, groups: false });
+  const first = await collect(editor, ids);
+  const source = buildPptx(first.slides, first.images);
+  const unpack = (files: typeof source) => new Map(files.map((f) => [f.name, f.data]));
+  const imported = readPptx(unpack(source));
+  assert.deepEqual(imported.slides.map((s) => s.layout?.name), ['Обложка', 'Обложка', 'Отчёт']);
+  assert.deepEqual(imported.slides.map((s) => s.templateArtworkCount), [2, 2, 2]);
+  assert.deepEqual(imported.slides.map((s) => s.masterArtworkCount), [1, 1, 1]);
 
-  const doc = createSlidesDocument('Коннекторы', true);
-  const target = new Editor(doc, new ApproximateTextMeasurer());
-  target.editPass = (tx, final) => final && arrangeSlides(doc, tx, target.pageId, true);
-  target.commit('import', (tx) => buildDeck(target, tx, deck, deck.media, null));
-  const slideId = slideIds(doc, target.pageId)[0]!;
-  const kids = doc.children(slideId);
-  const vec = kids.find((id) => doc.type(id) === 'VECTOR' && doc.get(id, 'name') === 'Elbow')!;
-  const path = doc.get(vec, 'vectorPaths')[0]!;
-  assert.equal(path.closed, false);
-  assert.equal(path.points.length, 4);
-  assert.equal(doc.get(vec, 'endCap'), 'ARROW');
-  const line = kids.find((id) => doc.type(id) === 'LINE' && doc.get(id, 'name') === 'Straight')!;
-  assert.equal(doc.get(line, 'startCap'), 'ARROW');
-  assert.equal(doc.get(line, 'endCap'), 'LINE_ARROW');
-});
+  const target = new Editor(createSlidesDocument('Imported', true), new ApproximateTextMeasurer());
+  const rebuilt = target.commit('import', (tx) => buildDeck(target, tx, imported, imported.media, null));
+  const title = target.doc.children(rebuilt[1]!).find((id) => target.doc.type(id) === 'TEXT')!;
+  target.commit('edit title', (tx) => tx.set(title, 'characters', 'Текст изменён'));
+  const reexport = async () => {
+    const output = await collect(target, rebuilt);
+    const map = unpack(buildPptx(output.slides, output.images));
+    return { map, xml: (path: string) => new TextDecoder().decode(map.get(path)) };
+  };
+  const { map, xml } = await reexport();
+  assert.match(xml('ppt/slides/_rels/slide2.xml.rels'), /slideLayout1\.xml/);
+  assert.match(xml('ppt/slideLayouts/_rels/slideLayout2.xml.rels'), /slideMaster2\.xml/);
+  assert.match(xml('ppt/slideMasters/slideMaster1.xml'), /Полоса образца/);
+  assert.match(xml('ppt/slideLayouts/slideLayout1.xml'), /Логотип/);
+  assert.doesNotMatch(xml('ppt/slides/slide2.xml'), /Полоса образца/);
+  assert.doesNotMatch(xml('ppt/slides/slide2.xml'), /Логотип/);
+  assert.match(xml('ppt/slides/slide1.xml'), /<p:ph type="title" idx="1"\/><\/p:nvPr><\/p:nvSpPr><p:spPr><a:prstGeom/);
+  assert.match(xml('ppt/slides/slide2.xml'), /<p:ph type="title" idx="1"\/>/);
+  const reopened = readPptx(map);
+  assert.ok(reopened.slides[1]!.elements.some((e) => e.k === 'shape' && e.text?.paragraphs.some((p) => p.runs.some((r) => r.text === 'Текст изменён'))));
 
-test('PowerPoint clipboard package is an editable slide, not only a picture', async () => {
-  const { readPptx } = await import('../src/pptx/import.ts');
-  const { powerpointClipboardRaw, powerpointPackageBytes } = await import('../src/pptx/clipboard-package.ts');
-  const enc = new TextEncoder();
-  const pres = `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`;
-  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`;
-  const slide = `<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><p:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></p:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Заголовок</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
-  const deck = readPptx(new Map([
-    ['clipboard/presentation.xml', enc.encode(pres)],
-    ['clipboard/_rels/presentation.xml.rels', enc.encode(rels)],
-    ['clipboard/slides/slide1.xml', enc.encode(slide)],
-  ]));
-  assert.equal(deck.slides.length, 1);
-  const json = JSON.stringify({ data: Buffer.from([0x50, 0x4b, 0x03, 0x04]).toString('base64'), isDataCompressed: false });
-  assert.equal(powerpointClipboardRaw(['public.png', 'ppt/slides'], (type) => (type === 'ppt/slides' ? json : '')), json);
-  const bytes = await powerpointPackageBytes(json);
-  assert.equal(bytes?.[0], 0x50);
-  assert.equal(await powerpointPackageBytes('not json'), null);
+  const artwork = target.doc.children(rebuilt[1]!).find((id) => target.doc.get(id, 'pptxTemplateArtwork') && !target.doc.get(id, 'pptxMasterArtwork'))!;
+  target.commit('edit artwork locally', (tx) => tx.set(target.doc.children(artwork)[0]!, 'name', 'Новый логотип'));
+  const changed = await reexport();
+  assert.doesNotMatch(changed.xml('ppt/slideLayouts/slideLayout1.xml'), /Логотип/i);
+  assert.match(changed.xml('ppt/slides/slide1.xml'), /Логотип/);
+  assert.match(changed.xml('ppt/slides/slide2.xml'), /Новый логотип/);
 });

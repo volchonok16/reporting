@@ -103,6 +103,7 @@ export interface ColorPickerOptions {
   onChange: (color: Color, opacity: number) => void;
   /** Hide the opacity controls (e.g. the page background). */
   noOpacity?: boolean;
+  createVariable?: () => void;
 }
 
 /** Opens the picker under `anchor` (closing any other one). */
@@ -269,6 +270,11 @@ export function openColorPicker(options: ColorPickerOptions): void {
     h('div', { class: 'cp-row cp-inputs' }, modelSelect, values, pct, suffix),
     swatches,
   );
+
+  if (options.createVariable) pop.append(h('button', {
+    class: 'text-button cp-variable', type: 'button',
+    onclick: () => { close(); options.createVariable?.(); },
+  }, icon('variable', 14), tr('Создать переменную из цвета')));
 
   const colors = colorPickerHost.documentColors?.() ?? [];
   if (colors.length > 0) {

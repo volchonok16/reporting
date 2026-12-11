@@ -83,6 +83,26 @@ test('an instance mirrors its component layer by layer', () => {
   assert.deepEqual(fillOf(doc, inst), BLUE);
 });
 
+test('component property edits reuse the source index and new instances invalidate it', () => {
+  const { doc, page, button } = setup();
+  const first = place(doc, button, page);
+  let scans = 0;
+  const records = doc.store.allRecords.bind(doc.store);
+  doc.store.allRecords = () => {
+    scans++;
+    return records();
+  };
+  edit(doc, (tx) => tx.set(button, 'fills', [solid(RED)]));
+  const warmed = scans;
+  edit(doc, (tx) => tx.set(button, 'fills', [solid(GREEN)]));
+  assert.equal(scans, warmed);
+  assert.deepEqual(fillOf(doc, first), GREEN);
+  const second = doc.transact((tx) => createInstance(doc, tx, button, page));
+  edit(doc, (tx) => tx.set(button, 'fills', [solid(BLUE)]));
+  assert.ok(scans > warmed);
+  assert.deepEqual(fillOf(doc, second), BLUE);
+});
+
 test('component edits propagate; overrides survive them (FR-CMP-034)', () => {
   const { doc, page, button } = setup();
   const inst = place(doc, button, page);

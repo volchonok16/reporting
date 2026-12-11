@@ -3,10 +3,17 @@
  * автоматический сдвиг вправо при необходимости, без наложений).
  */
 function layoutSequence(participants, items, options = {}) {
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('sequence', options.spacingScale)
+        : 1;
+    const widestBox = (participants || []).reduce((max, p) => {
+        const label = String((p && (p.alias || p.name)) || '');
+        return Math.max(max, Math.max(72, Math.min(168, label.length * 7.4 + 28)));
+    }, 72);
+    const gapX = Math.max(widestBox + 12, Math.round((options.gapX == null ? 200 : options.gapX) * columnScale));
     const {
         startX = 120,
         startY = 80,
-        gapX = 200,
         gapY = 44,
         activationHeight = 20,
         groupPadding = 36,

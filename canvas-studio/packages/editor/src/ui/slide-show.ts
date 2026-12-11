@@ -17,6 +17,8 @@ export interface SlideShowOptions {
   /** The slide to start from; null — the first. */
   start: NodeId | null;
   measurer: TextMeasurer;
+  allowNotes?: boolean;
+  withPresenter?: boolean;
   /** The show ended on this slide. */
   onClose: (last: NodeId | null) => void;
 }
@@ -39,8 +41,12 @@ export class SlideShow {
   private readonly slides: NodeId[];
   private readonly canvas: HTMLCanvasElement;
   private readonly counter: HTMLElement;
+  private readonly links: HTMLElement;
+  private linkSlide: NodeId | null = null;
+  private jumpLinks: { layer: NodeId; button: HTMLButtonElement }[] = [];
   private readonly bar: HTMLElement;
   private readonly onClose: (last: NodeId | null) => void;
+  private readonly allowNotes: boolean;
   private index = 0;
   private anim: { from: number; to: number; start: number; transition: SlideTransition; back: boolean } | null = null;
   private black = false;
@@ -56,6 +62,7 @@ export class SlideShow {
   constructor(options: SlideShowOptions) {
     // A private copy: the show never touches the file.
     this.doc = deserialize(serialize(options.doc));
+    this.allowNotes = options.allowNotes !== false;
     this.scene = new SceneGraph(this.doc, options.pageId);
     this.renderer = new Canvas2DRenderer(options.measurer);
     this.renderer.images.onLoad = () => this.request();
@@ -65,6 +72,7 @@ export class SlideShow {
 
     this.canvas = h('canvas', { class: 'show-canvas', 'aria-label': tr('Слайд') });
     this.counter = h('span', { class: 'show-counter' });
+    this.links = h('div', { class: 'show-links' });
     const button = (name: string, label: string, run: () => void) => h('button', { class: 'show-button', type: 'button', title: label, 'aria-label': label, onclick: (e: MouseEvent) => (e.stopPropagation(), run()) }, icon(name, 18));
     this.bar = h(
       'div',
@@ -76,7 +84,7 @@ export class SlideShow {
       h('button', { class: 'show-text-button', type: 'button', onclick: (e: MouseEvent) => (e.stopPropagation(), this.openPresenter()) }, icon('note', 16), h('span', {}, tr('Окно докладчика'))),
       button('close', tr('Завершить (Esc)'), () => this.close()),
     );
-    this.el = h('div', { class: 'slide-show', role: 'dialog', 'aria-label': tr('Показ презентации'), tabindex: -1 }, this.canvas, this.bar);
+    this.el = h('div', { class: 'slide-show', role: 'dialog', 'aria-label': tr('Показ презентации'), tabindex: -1 }, this.canvas, this.links, this.bar);
     this.el.addEventListener('click', () => this.go(this.index + 1));
     this.el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -88,7 +96,10 @@ export class SlideShow {
     document.addEventListener('keydown', this.onKey, true);
     window.addEventListener('resize', this.onResize);
     document.addEventListener('fullscreenchange', this.onResize);
-    void this.el.requestFullscreen?.().catch(() => undefined);
+    // Opening the speaker popup uses the click's activation. Keep the audience
+    // view in the original window so it can be shared independently.
+    if (options.withPresenter) this.openPresenter();
+    else void this.el.requestFullscreen?.().catch(() => undefined);
     this.showBar();
     this.request();
   }
@@ -116,6 +127,7 @@ export class SlideShow {
 
   private key(e: KeyboardEvent): void {
     const k = e.key;
+    if ((k === 'Enter' || k === ' ') && !this.typed && e.target instanceof Node && this.links.contains(e.target)) return;
     if (k === 'Escape') this.close();
     else if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'PageDown' || k === ' ' || (k === 'Enter' && !this.typed)) this.go(this.index + 1);
     else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp' || k === 'Backspace') this.go(this.index - 1);
@@ -192,6 +204,7 @@ export class SlideShow {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     this.counter.textContent = `${this.index + 1} / ${this.slides.length}`;
     const id = this.slides[this.index];
+    this.links.hidden = !id || this.black || !!this.anim;
     if (!id || this.black) return;
     const anim = this.anim;
     if (anim) {
@@ -223,10 +236,50 @@ export class SlideShow {
           this.drawSlide(ctx, id, box, dpr, 0, 0, 1);
       }
       if (raw < 1) this.request();
-      else this.anim = null;
+      else {
+        this.anim = null;
+        this.request();
+      }
       return;
     }
-    this.drawSlide(ctx, id, this.fit(id, w, hgt), dpr, 0, 0, 1);
+    const box = this.fit(id, w, hgt);
+    this.drawSlide(ctx, id, box, dpr, 0, 0, 1);
+    this.layoutLinks(id, box);
+  }
+
+  private layoutLinks(id: NodeId, box: Box): void {
+    if (this.linkSlide !== id) {
+      this.linkSlide = id;
+      this.jumpLinks = [];
+      this.doc.store.walk(id, (layer) => {
+        if (!this.doc.get(layer, 'visible')) return false;
+        const target = this.doc.get(layer, 'slideJumpTarget');
+        if (!target || target === id) return;
+        const to = this.slides.indexOf(target);
+        if (to < 0) return;
+        const name = this.doc.get(layer, 'name') || this.doc.get(layer, 'characters');
+        const button = h('button', {
+          class: 'show-link', type: 'button', 'aria-label': tr('Перейти к слайду «{0}»', name),
+          onclick: (event: MouseEvent) => {
+            event.stopPropagation();
+            this.el.focus();
+            this.go(to);
+          },
+        });
+        this.jumpLinks.push({ layer, button });
+      });
+      this.links.replaceChildren(...this.jumpLinks.map(({ button }) => button));
+    }
+    const origin = this.scene.world(id);
+    for (const { layer, button } of this.jumpLinks) {
+      const bounds = this.scene.bounds(layer);
+      const left = Math.max(box.x, box.x + (bounds.x - origin.e) * box.scale);
+      const top = Math.max(box.y, box.y + (bounds.y - origin.f) * box.scale);
+      const right = Math.min(box.x + box.width, box.x + (bounds.x + bounds.width - origin.e) * box.scale);
+      const bottom = Math.min(box.y + box.height, box.y + (bounds.y + bounds.height - origin.f) * box.scale);
+      button.hidden = right <= left || bottom <= top;
+      Object.assign(button.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` });
+    }
   }
 
   /** A slide at its box, shifted by (dx, dy), clipped to its own rectangle. */
@@ -257,7 +310,9 @@ export class SlideShow {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     if (!id) return;
-    this.drawSlide(ctx, id, this.fit(id, w, hgt), dpr, 0, 0, 1);
+    const box = this.fit(id, w, hgt);
+    this.drawSlide(ctx, id, box, dpr, 0, 0, 1);
+    this.layoutLinks(id, box);
   }
 
   // ---------- the presenter's window ----------
@@ -299,13 +354,16 @@ export class SlideShow {
     const head = el('div', 'p-head');
     head.append(counter, timer, btn(tr('Сбросить'), () => this.presenter && (this.presenter.start = Date.now())), clock);
     const nav = el('div', 'p-nav');
-    nav.append(btn('‹ ' + tr('Назад'), () => this.go(this.index - 1)), btn(tr('Дальше') + ' ›', () => this.go(this.index + 1)), btn('A−', () => ((size = Math.max(14, size - 2)), (notes.style.fontSize = `${size}px`))), btn('A+', () => ((size = Math.min(48, size + 2)), (notes.style.fontSize = `${size}px`))), btn(tr('Завершить показ'), () => this.close()));
+    nav.append(btn('‹ ' + tr('Назад'), () => this.go(this.index - 1)), btn(tr('Дальше') + ' ›', () => this.go(this.index + 1)));
+    if (this.allowNotes) nav.append(btn('A−', () => ((size = Math.max(14, size - 2)), (notes.style.fontSize = `${size}px`))), btn('A+', () => ((size = Math.min(48, size + 2)), (notes.style.fontSize = `${size}px`))));
+    nav.append(btn(tr('Завершить показ'), () => this.close()));
     const left = el('div', 'p-left');
     left.append(current, nav);
     const nextLabel = el('div', 'p-label', tr('Следующий'));
     const notesLabel = el('div', 'p-label', tr('Заметки'));
     const right = el('div', 'p-right');
-    right.append(nextLabel, next, notesLabel, notes);
+    right.append(nextLabel, next);
+    if (this.allowNotes) right.append(notesLabel, notes);
     const main = el('div', 'p-main');
     main.append(left, right);
     d.body.append(head, main);
@@ -324,7 +382,7 @@ export class SlideShow {
     const id = this.slides[this.index];
     this.paintInto(p.current, id);
     this.paintInto(p.next, this.slides[this.index + 1]);
-    const notes = id ? slideInfo(this.doc, id).notes.trim() : '';
+    const notes = id && this.allowNotes ? slideInfo(this.doc, id).notes.trim() : '';
     p.notes.textContent = notes || tr('Заметок к этому слайду нет. Их пишут в редакторе: справа, в разделе «Слайд».');
     p.notes.classList.toggle('empty', !notes);
     p.counter.textContent = tr('Слайд {0} из {1}', this.index + 1, this.slides.length);

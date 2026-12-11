@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- apps/web/icons/app-icon.svg on the macOS icon grid: an 824 square with rounded corners, 100 of margin. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A2A2E"/>
+      <stop offset="1" stop-color="#17171A"/>
+    </linearGradient>
+    <clipPath id="r"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+  <rect x="100" y="112" width="824" height="824" rx="185" fill="#000" fill-opacity="0.28"/>
+  <g clip-path="url(#r)" transform="translate(100 100) scale(1.609375)">
+    <rect width="512" height="512" fill="url(#bg)"/>
+    <line x1="256" y1="92" x2="256" y2="420" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="6" stroke-dasharray="14 14" stroke-linecap="round"/>
+    <g transform="translate(96 96) scale(5)">
+      <path d="M26 9.5A22.5 22.5 0 0 0 26 54.5" stroke="#4F5BD5" stroke-width="9" stroke-linecap="round" fill="none"/>
+      <path d="M38 9.5A22.5 22.5 0 0 1 38 54.5" stroke="#A24BE8" stroke-width="9" stroke-linecap="round" fill="none"/>
+      <path d="M32 23.5L40.5 32L32 40.5L23.5 32Z" fill="#FFAE1A"/>
+    </g>
+  </g>
+</svg>

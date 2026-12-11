@@ -33,11 +33,11 @@ export class ContextMenu {
     return !this.layer.hidden;
   }
 
-  open(x: number, y: number, items: MenuItem[]): void {
+  open(x: number, y: number, items: MenuItem[], above?: { fallbackY: number }): void {
     this.close();
     this.restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.layer.hidden = false;
-    this.openMenu(x, y, items, 0);
+    this.openMenu(x, y, items, 0, undefined, above?.fallbackY);
   }
 
   close(): void {
@@ -49,7 +49,7 @@ export class ContextMenu {
     this.restoreFocus?.focus({ preventScroll: true });
   }
 
-  private openMenu(x: number, y: number, items: MenuItem[], depth: number, anchor?: DOMRect): void {
+  private openMenu(x: number, y: number, items: MenuItem[], depth: number, anchor?: DOMRect, fallbackY?: number): void {
     for (const m of this.menus.splice(depth)) m.remove();
     const menu = h('div', { class: 'menu', role: 'menu', tabindex: -1 });
     const rows: HTMLElement[] = [];
@@ -121,7 +121,7 @@ export class ContextMenu {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     let left = x;
-    let top = y;
+    let top = fallbackY === undefined ? y : y - rect.height >= 4 ? y - rect.height : fallbackY;
     if (anchor) {
       left = anchor.right + rect.width > vw - 4 ? anchor.left - rect.width : anchor.right;
       top = anchor.top - 4;

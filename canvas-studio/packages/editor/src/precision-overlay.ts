@@ -6,6 +6,7 @@
 import { colorToHex, type Color } from '#core';
 import { gridTracks, intersects, type Measurement, type Point, type Rect, type SpacingMatch } from '#geometry';
 import type { Editor } from './editor.ts';
+import { isSlides, slideIds } from './slides.ts';
 
 export const RULER = 20;
 export const MEASURE_COLOR = '#F24822';
@@ -66,6 +67,46 @@ export function drawLayoutGrids(ctx: Ctx, editor: Editor): void {
     }
     ctx.restore();
   }
+}
+
+/** Shared presentation guides are editor overlays, independent of slide content. */
+export function drawDeckGuides(ctx: Ctx, editor: Editor): void {
+  const { doc, scene, viewport } = editor;
+  const root = doc.rootId;
+  if (!isSlides(doc) || !doc.get(root, 'showDeckGuides')) return;
+  const guides = [...doc.get(root, 'deckGuides')];
+  for (const [axis, margin] of [['X', doc.get(root, 'deckGuideMarginX')], ['Y', doc.get(root, 'deckGuideMarginY')]] as const) {
+    if (margin > 0 && margin < 50) guides.push({ axis, offset: margin }, { axis, offset: 100 - margin });
+  }
+  if (!guides.length) return;
+  const view = viewport.visibleRect(editor.screenSize.width, editor.screenSize.height);
+  const current = editor.slideStage?.current();
+  const ids = current ? [current] : editor.slideStage ? [] : slideIds(doc, editor.pageId);
+  ctx.save();
+  ctx.strokeStyle = '#00a2b3';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([5, 4]);
+  ctx.beginPath();
+  for (const id of ids) {
+    if (!doc.store.isAlive(id) || !doc.get(id, 'visible') || !intersects(scene.bounds(id), view)) continue;
+    const m = scene.world(id);
+    const top = viewport.worldToScreen({ x: m.e, y: m.f });
+    const w = doc.get(id, 'width') * viewport.zoom;
+    const h = doc.get(id, 'height') * viewport.zoom;
+    for (const { axis, offset } of guides) {
+      if (axis === 'X') {
+        const x = Math.round(top.x + w * offset / 100) + 0.5;
+        ctx.moveTo(x, top.y);
+        ctx.lineTo(x, top.y + h);
+      } else {
+        const y = Math.round(top.y + h * offset / 100) + 0.5;
+        ctx.moveTo(top.x, y);
+        ctx.lineTo(top.x + w, y);
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 /** Lines between device pixels from 800 % zoom up. */

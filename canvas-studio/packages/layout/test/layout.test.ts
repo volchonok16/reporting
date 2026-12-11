@@ -481,6 +481,30 @@ test('grid: a hugging grid sizes shares by content', () => {
   assert.equal(doc.get(grid, 'height'), 40);
 });
 
+test('a line shorter than its letters grows to hold them, and a zero-height box gets that height back', async () => {
+  const { textBlockTop } = await import('../src/index.ts');
+  const { doc, page } = setup();
+  const text = doc.transact((tx) => tx.create('TEXT', page, {
+    characters: '80 ₽/мес', width: 267, height: 0, fontSize: 80,
+    lineHeight: { unit: 'PX', value: 21.6 }, textAutoResize: 'NONE', textAlignV: 'CENTER',
+  }));
+  const before = measurer.measure({
+    characters: '80 ₽/мес', fontFamily: 'Inter', fontWeight: 400, italic: false, fontSize: 80,
+    lineHeight: { unit: 'PX', value: 21.6 }, letterSpacing: { unit: 'PERCENT', value: 0 },
+    paragraphSpacing: 0, textCase: 'ORIGINAL',
+  }, 267);
+  assert.ok(before.height >= 80, 'the line box holds the letters');
+  const line = before.layout.lines[0]!;
+  assert.ok(line.baseline - 80 * 0.8 >= -0.01, 'the top of the letters is inside the line');
+  relayout(doc, [text]);
+  assert.ok(doc.get(text, 'height') >= 80, 'a collapsed box is as tall as the letters again');
+  assert.equal(doc.get(text, 'textAutoResize'), 'NONE');
+  assert.equal(textBlockTop('CENTER', 0, 80), 0);
+  assert.equal(textBlockTop('BOTTOM', 10, 80), 0);
+  assert.equal(textBlockTop('CENTER', 100, 80), 10);
+  assert.equal(textBlockTop('TOP', 40, 80), 0);
+});
+
 test('vertical trim: the box runs from the first line capitals to the last line baseline', async () => {
   const { ApproximateTextMeasurer } = await import('../src/index.ts');
   const m = new ApproximateTextMeasurer();

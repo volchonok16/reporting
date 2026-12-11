@@ -20,7 +20,7 @@
 // several, and fill their cell or align in it.
 
 import { isFrameLike, type Document, type GridTrack, type Length, type NodeId, type Sizing } from '#core';
-import { textStyleOf, type TextMeasurer } from './text-measure.ts';
+import { textBlockTop, textStyleOf, type TextMeasurer } from './text-measure.ts';
 
 export interface Box {
   x: number;
@@ -292,7 +292,9 @@ export class LayoutEngine {
   heightFor(id: NodeId, width: number): number {
     const type = this.doc.type(id);
     if (type === 'TEXT') {
-      if (this.doc.get(id, 'textAutoResize') === 'NONE') return this.doc.get(id, 'height');
+      // A fixed box of nothing is not a size anyone set: the letters were still
+      // drawn, and dragging the flat edge collapsed the box to a line.
+      if (this.doc.get(id, 'textAutoResize') === 'NONE' && this.doc.get(id, 'height') > 0) return this.doc.get(id, 'height');
       return this.measureText(id, width).height;
     }
     if (this.isAutoLayout(id)) {
@@ -616,8 +618,7 @@ export class LayoutEngine {
       const first = m.layout.lines[0];
       if (!first) return height;
       const alignV = this.doc.get(id, 'textAlignV');
-      const room = height - this.strokeExtra(id, 'V') - m.height;
-      const shift = this.doc.get(id, 'textAutoResize') !== 'NONE' ? 0 : alignV === 'CENTER' ? room / 2 : alignV === 'BOTTOM' ? room : 0;
+      const shift = this.doc.get(id, 'textAutoResize') !== 'NONE' ? 0 : textBlockTop(alignV, height - this.strokeExtra(id, 'V'), m.height);
       return first.y + first.baseline + shift + this.outerStroke(id)[0];
     }
     if (this.isAutoLayout(id) && this.doc.get(id, 'layoutMode') !== 'GRID' && this.doc.get(id, 'rotation') === 0) {

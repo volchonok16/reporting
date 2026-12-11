@@ -41,7 +41,8 @@ export async function cropMedia(deck: ImDeck): Promise<Media> {
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
-    canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(m.bytes.buffer, m.bytes.byteOffset, w * h * 4), w, h), 0, 0);
+    const pixels = new Uint8ClampedArray(m.bytes.subarray(0, w * h * 4));
+    canvas.getContext('2d')!.putImageData(new ImageData(pixels, w, h), 0, 0);
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
     if (blob) out.set(key, { bytes: new Uint8Array(await blob.arrayBuffer()), mime: 'image/png' });
     else out.delete(key);
@@ -114,16 +115,7 @@ export function buildDeck(editor: Editor, tx: Transaction, deck: ImDeck, media: 
     return hash ? { type: 'IMAGE', imageHash: hash, scaleMode: 'FILL', scale: 1, opacity: 1, visible: true } : null;
   };
   const strokeProps = (s: ImStroke | null): Partial<NodeProps> =>
-    s
-      ? {
-          strokes: [solidOf(s.color)],
-          strokeWeight: round(s.width),
-          strokeAlign: 'CENTER',
-          dashPattern: s.dash ? [round(s.width * 3), round(s.width * 2)] : [],
-          startCap: s.startCap,
-          endCap: s.endCap,
-        }
-      : { strokes: [] };
+    s ? { strokes: [solidOf(s.color)], strokeWeight: round(s.width), strokeAlign: 'CENTER', dashPattern: s.dash ? [round(s.width * 3), round(s.width * 2)] : [] } : { strokes: [] };
 
   const text = (parent: NodeId, t: ImText, name: string, rot: number, pivot: { x: number; y: number } | null): NodeId | null => {
     const paras = t.paragraphs;
@@ -189,6 +181,7 @@ export function buildDeck(editor: Editor, tx: Transaction, deck: ImDeck, media: 
       fills: baseStyle.fills,
       textDecoration: baseStyle.textDecoration,
       textRuns: runs,
+      ...(t.placeholder ? { pptxPlaceholder: t.placeholder } : {}),
     });
   };
 
@@ -205,53 +198,15 @@ export function buildDeck(editor: Editor, tx: Transaction, deck: ImDeck, media: 
         tx.create('LINE', parent, { name: e.name, x: round(e.x1), y: round(e.y1), width: round(Math.max(1, len)), height: 0, rotation: round((Math.atan2(e.y2 - e.y1, e.x2 - e.x1) * 180) / Math.PI), ...strokeProps(e.stroke) });
         return;
       }
-      case 'polyline': {
-        // Elbow/curve connectors: open VECTOR, not a diagonal LINE through the box.
-        const pts = e.points;
-        if (pts.length < 2) return;
-        const xs: number[] = [];
-        const ys: number[] = [];
-        for (const p of pts) {
-          xs.push(p.x, p.in?.x ?? p.x, p.out?.x ?? p.x);
-          ys.push(p.y, p.in?.y ?? p.y, p.out?.y ?? p.y);
-        }
-        const minX = Math.min(...xs);
-        const minY = Math.min(...ys);
-        const maxX = Math.max(...xs);
-        const maxY = Math.max(...ys);
-        const local = pts.map((p) => ({
-          x: p.x - minX,
-          y: p.y - minY,
-          ...(p.in ? { in: { x: p.in.x - minX, y: p.in.y - minY } } : {}),
-          ...(p.out ? { out: { x: p.out.x - minX, y: p.out.y - minY } } : {}),
-        }));
-        tx.create('VECTOR', parent, {
-          name: e.name,
-          x: round(minX),
-          y: round(minY),
-          width: round(Math.max(1, maxX - minX)),
-          height: round(Math.max(1, maxY - minY)),
-          fills: [],
-          vectorPaths: [{ closed: false, points: local }],
-          ...strokeProps(e.stroke),
-        });
-        return;
-      }
       case 'table': {
         // A real table (FEAT-168): a grid of cells whose rows grow with their texts, merged cells kept.
         const line = e.rows.flatMap((r) => r.cells).find((c) => c?.stroke)?.stroke;
         const table = tableFrame(tx, parent, { name: e.name, x: e.x, y: e.y, widths: e.cols, rows: e.rows.length, line: solidOf(line?.color ?? { r: 0.8, g: 0.8, b: 0.82, a: 1 }) });
-        // Gaps use the line colour. An opaque sheet here shows through cells with no fill
-        // and turns a dark slide into a white table with invisible white text.
-        tx.update(table, { fills: [] });
         e.rows.forEach((row) => {
           e.cols.forEach((_, i) => {
             const cell = row.cells[i] ?? null;
-            const painted = cell && cell.fill !== undefined ? paintOf(cell.fill) : null;
             const frame = bareCell(tx, table, {
-              fill: painted ?? solidOf(cell?.fill === null ? { r: 0, g: 0, b: 0, a: 0 } : { r: 1, g: 1, b: 1, a: 1 }),
-              stroke: cell?.stroke ? solidOf(cell.stroke.color) : null,
-              strokeWeight: cell?.stroke ? round(cell.stroke.width) : 0,
+              fill: (cell && paintOf(cell.fill)) || solidOf({ r: 1, g: 1, b: 1, a: 1 }),
               colSpan: cell?.span ?? 1,
               rowSpan: cell?.rowSpan ?? 1,
               minHeight: cell ? row.h : 0,
@@ -316,12 +271,7 @@ export function buildDeck(editor: Editor, tx: Transaction, deck: ImDeck, media: 
           else if (e.geom === 'star5') tx.create('STAR', holder, { ...common, pointCount: 5 });
           else tx.create('RECTANGLE', holder, { ...common, cornerRadius: round(e.radius) });
         }
-        if (e.text?.vert) {
-          const cx = e.x + e.w / 2;
-          const cy = e.y + e.h / 2;
-          const upright = { ...e.text, w: e.text.h, h: e.text.w, x: cx - e.text.h / 2, y: cy - e.text.w / 2 };
-          text(holder, upright, e.name, e.text.vert === 'vert' ? 90 : 270, { x: cx, y: cy });
-        } else if (e.text) text(holder, e.text, e.name, e.rot, { x: e.x + e.w / 2, y: e.y + e.h / 2 });
+        if (e.text) text(holder, e.text, e.name, e.rot, { x: e.x + e.w / 2, y: e.y + e.h / 2 });
         if (both && tx.doc.children(holder).length === 0) tx.delete(holder);
         return;
       }
@@ -348,7 +298,26 @@ export function buildDeck(editor: Editor, tx: Transaction, deck: ImDeck, media: 
       },
       last ? { after: last } : { at: 'end' },
     );
-    for (const e of s.elements) place(frame, e);
+    if (s.layout) {
+      const namespace = made[0] ?? frame;
+      const pptxLayout = { ...s.layout, master: `${namespace}:${s.layout.master}`, layout: `${namespace}:${s.layout.layout}` };
+      tx.set(frame, 'slide', { ...tx.doc.get(frame, 'slide')!, pptxLayout });
+    }
+    const artworkCount = s.templateArtworkCount ?? 0;
+    const masterCount = s.masterArtworkCount ?? 0;
+    const placeArtwork = (from: number, to: number, master: boolean) => {
+      if (from === to) return;
+      const artwork = tx.create('GROUP', frame, {
+        name: master ? tr('Элементы образца PPTX') : tr('Элементы шаблона PPTX'),
+        pptxTemplateArtwork: true,
+        pptxMasterArtwork: master,
+      });
+      for (const e of s.elements.slice(from, to)) place(artwork, e);
+      if (!tx.doc.children(artwork).length) tx.delete(artwork);
+    };
+    placeArtwork(0, masterCount, true);
+    placeArtwork(masterCount, artworkCount, false);
+    for (const e of s.elements.slice(artworkCount)) place(frame, e);
     made.push(frame);
     last = frame;
   });
@@ -361,6 +330,6 @@ export function importNote(deck: ImDeck, missingFonts: string[]): string {
   const left = [...deck.skipped].map(([k, n]) => `${names[k] ?? k} — ${n}`);
   const parts: string[] = [];
   if (left.length) parts.push(tr('Не перенесены (на их месте — рамки): {0}.', left.join(', ')));
-  if (missingFonts.length) parts.push(tr('Шрифтов нет на этом компьютере: {0} — показаны похожими; их можно добавить в файл (Текст → шрифт → «Добавить файлы шрифтов»).', missingFonts.slice(0, 4).join(', ') + (missingFonts.length > 4 ? '…' : '')));
+  if (missingFonts.length) parts.push(tr('Шрифтов нет на этом компьютере: {0}. Пока они показаны похожими; их можно добавить в файл (Текст → шрифт → «Добавить файлы шрифтов»).', missingFonts.slice(0, 4).join(', ') + (missingFonts.length > 4 ? '…' : '')));
   return parts.join(' ');
 }

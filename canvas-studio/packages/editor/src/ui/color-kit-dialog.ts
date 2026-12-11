@@ -119,6 +119,10 @@ export function openColorKit(editor: Editor, options: ColorKitOptions): void {
   closeButton.addEventListener('click', close);
   const done = h('button', { class: 'text-button primary', type: 'button' }, tr('Готово'));
   done.addEventListener('click', close);
+  const onCanvas = editor.doc.readOnly ? null : h('button', { type: 'button', class: 'text-button', onclick: () => {
+    close();
+    editor.setTool('color-harmony');
+  } }, tr('Подобрать на холсте'));
   const dialog = h(
     'div',
     { class: 'dialog color-kit', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Набор цветов') },
@@ -130,7 +134,7 @@ export function openColorKit(editor: Editor, options: ColorKitOptions): void {
       rows,
       h('p', { class: 'dialog-hint' }, options.onPick ? tr('Щелчок по цвету — в заливку, для которой открыт выбор цвета. AA и AAA — контраст текста по WCAG с белым или чёрным (надпись на квадрате — каким лучше).') : tr('Щелчок по цвету — в заливку выделенных слоёв (без выделения — скопировать HEX). AA и AAA — контраст текста по WCAG с белым или чёрным.')),
     ),
-    h('footer', { class: 'dialog-footer' }, done),
+    h('footer', { class: 'dialog-footer' }, onCanvas, done),
   );
   const overlay = h('div', { class: 'dialog-overlay' }, dialog);
   overlay.addEventListener('pointerdown', (e) => {

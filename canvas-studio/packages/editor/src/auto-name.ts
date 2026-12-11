@@ -8,6 +8,8 @@ import { isFrameLike, tr, type Document, type NodeId } from '#core';
 
 const DEFAULT_NAME = /^(Frame|Section|Component|Group|Rectangle|Ellipse|Polygon|Star|Vector|Line|Arrow|Text|Union|Subtract|Intersect|Exclude|Image|Instance|Mask group|Слой|Фрейм|Секция|Компонент|Группа|Группа с маской|Прямоугольник|Эллипс|Многоугольник|Звезда|Вектор|Линия|Стрелка|Текст|Объединение|Вычитание|Пересечение|Исключение|Изображение|Копия)( \d+)?$/i;
 const HTML_TAG = /^(div|span|section|article|header|footer|main|nav|aside|p|a|li|ul|ol|img|svg|button|label|form|input|figure|picture|h[1-6]|body|html|i|b|strong|em|small)$/i;
+// The SVG importer uses the element tag as the layer name when it has no ID or label.
+const SVG_SHAPE_TAG = /^(path|rect|circle|ellipse|line|polyline|polygon)$/i;
 /**
  * The HTML import's names (runtime.ts nameOf): «div.card», «section#hero», «div.card.big»,
  * «::before», the import's helpers («border», «background», «icon», «chevron», «marker», «spacer»), «img: Логотип», «nav — Главное меню» — the markup's, not a person's.
@@ -18,7 +20,7 @@ const HTML_NAME = new RegExp(`^(?:(?:${TAGS})(?:[#.][a-z_-][\\w-]*)+|(?:${TAGS})
 
 export function isDefaultName(name: string): boolean {
   const n = name.trim();
-  return n === '' || DEFAULT_NAME.test(n) || HTML_TAG.test(n) || HTML_NAME.test(n);
+  return n === '' || DEFAULT_NAME.test(n) || HTML_TAG.test(n) || SVG_SHAPE_TAG.test(n) || HTML_NAME.test(n);
 }
 
 const quote = (s: string) => `«${s}»`;

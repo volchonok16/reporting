@@ -25,6 +25,7 @@ export interface VariableUiHost {
   editor: Editor;
   /** Opens the variables table (optionally at a variable). */
   openVariables(variable?: NodeId): void;
+  previewMode?: (ids: readonly NodeId[], collection: NodeId, mode: string | null, label: string) => void;
 }
 
 /**
@@ -195,6 +196,18 @@ export function buildModeRows(host: VariableUiHost, ids: readonly NodeId[], add:
   const onPage = ids.length === 1 && d.type(ids[0]!) === 'PAGE';
   // A layer shows the choice only when something inside it uses the collection
   // (or a mode is already chosen): otherwise the switch changes nothing visible.
+  const collectionsByVariable = new Map<NodeId, Set<NodeId>>();
+  const dependsOnCollection = (variable: NodeId, collection: NodeId) => {
+    let used = collectionsByVariable.get(variable);
+    if (!used) {
+      used = new Set([variable, ...vars.dependsOn(variable)].flatMap((id) => {
+        const parent = d.parent(id);
+        return parent ? [parent] : [];
+      }));
+      collectionsByVariable.set(variable, used);
+    }
+    return used.has(collection);
+  };
   const uses = (c: NodeId) => {
     if (onPage) return true;
     if (ids.some((id) => vars.explicitChoice(id, c))) return true;
@@ -202,7 +215,7 @@ export function buildModeRows(host: VariableUiHost, ids: readonly NodeId[], add:
     for (let n = 0; stack.length && n < 5000; n++) {
       const id = stack.pop()!;
       const bound = d.get(id, 'boundVariables');
-      if (bound && Object.values(bound).some((v) => d.store.isAlive(v) && d.parent(v) === c)) return true;
+      if (bound && Object.values(bound).some((v) => d.store.isAlive(v) && dependsOnCollection(v, c))) return true;
       stack.push(...d.children(id));
     }
     return false;
@@ -240,11 +253,14 @@ export function buildModeRows(host: VariableUiHost, ids: readonly NodeId[], add:
       },
     };
     select.addEventListener('change', () => {
-      if (!select.value) vars.setMode(ids, c, null);
-      else {
-        const [scope, mode] = select.value.split('|') as [NodeId, string];
-        vars.setMode(ids, scope, mode);
-      }
+      const selected = select.selectedOptions[0];
+      if (!selected) return;
+      const [scope, mode] = (select.value ? select.value.split('|') : [c, null]) as [NodeId, string | null];
+      if (host.previewMode) {
+        const label = selected.textContent ?? '';
+        field.refresh();
+        host.previewMode(ids, scope, mode, label);
+      } else vars.setMode(ids, scope, mode);
     });
     field.refresh();
     add(field);

@@ -38,7 +38,7 @@ const dataDir = await mkdtemp(join(tmpdir(), 'cs-load-'));
 let output = '';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function startServer() {
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'apps/server/src/main.ts'), '--port', String(PORT), '--data', dataDir], { env: { ...process.env, CS_SMTP_HOST: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'apps/server/src/main.ts'), '--port', String(PORT), '--data', dataDir, '--dev'], { env: { ...process.env, CS_HOST: '127.0.0.1', CS_PORT: String(PORT), CS_DATA: dataDir, CS_SMTP_HOST: '', CS_OPEN_REGISTRATION: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', (d: Buffer) => (output += d.toString()));
   child.stderr.on('data', (d: Buffer) => (output += d.toString()));
   return child;

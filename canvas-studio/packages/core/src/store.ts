@@ -39,6 +39,11 @@ export class DocumentStore {
   private readonly childSets = new Map<NodeId, Set<NodeId>>();
   private readonly sortedChildren = new Map<NodeId, NodeId[]>();
   private rootNode: NodeId | null = null;
+  private componentLinksVersion = 0;
+  /** Changes that can affect the source of a component mirror, including its liveness. */
+  get componentLinkRevision(): number {
+    return this.componentLinksVersion;
+  }
   /** Binary resources by content hash. Immutable, so merging is a plain union. */
   readonly blobs = new Map<string, { mime: string; data: string }>();
 
@@ -180,6 +185,7 @@ export class DocumentStore {
       placeTime: op.time,
     };
     this.nodes.set(op.id, record);
+    this.componentLinksVersion++;
     if (op.parent === null) this.rootNode = op.id;
     else this.attach(op.id, op.parent);
     changes.created.add(op.id);
@@ -201,6 +207,7 @@ export class DocumentStore {
       (node.props as Record<string, unknown>)[op.key] = cloneValue(op.value);
     }
     if (op.key === 'deleted' && node.parent !== null) this.sortedChildren.delete(node.parent);
+    if (op.key === 'deleted' || op.key === 'componentKey' || op.key === 'mainComponent') this.componentLinksVersion++;
     changes.markUpdated(op.id, op.key);
     return 'applied';
   }
@@ -212,7 +219,10 @@ export class DocumentStore {
     if (!this.canMove(op.id, op.parent)) return 'rejected';
     node.placeTime = op.time;
     if (node.parent === op.parent && node.index === op.index) return 'noop';
-    if (node.parent !== op.parent) changes.left.add(node.parent);
+    if (node.parent !== op.parent) {
+      changes.left.add(node.parent);
+      this.componentLinksVersion++;
+    }
     this.detach(op.id, node.parent);
     node.parent = op.parent;
     node.index = op.index;

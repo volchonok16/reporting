@@ -81,7 +81,7 @@ async function copy(editor: Editor, text: string, what = tr('Скопирова�
 function row(editor: Editor, label: string, value: string, extra?: HTMLElement | null): HTMLElement {
   return h(
     'button',
-    { class: 'code-row', type: 'button', title: tr('Скопировать'), onclick: () => void copy(editor, value) },
+    { class: 'code-row field', type: 'button', title: tr('Скопировать'), onclick: () => void copy(editor, value) },
     h('span', { class: 'code-label' }, label),
     extra ?? null,
     h('span', { class: 'code-value' }, value),
@@ -261,7 +261,7 @@ function resourceSection(host: CodePanelHost, id: NodeId): void {
     e.stopPropagation();
     if (e.key === 'Escape') show(false);
   });
-  const add = h('button', { class: 'icon-button', type: 'button', title: tr('Добавить ссылку: код, Storybook, задача, документация'), 'aria-label': tr('Добавить ссылку на ресурс'), onclick: () => show(form.hidden) }, icon('plus', 14));
+  const add = h('button', { class: 'icon-button', type: 'button', title: tr('Добавить ссылку: код, Storybook, задача, документация'), 'aria-label': tr('Добавить ссылку на ресурс'), onclick: () => show(form.hasAttribute('hidden')) }, icon('plus', 14));
   const sec = readOnly ? host.section(tr('Ресурсы')) : host.section(tr('Ресурсы'), add);
   own.forEach((r, index) => {
     const remove = readOnly ? null : h('button', { class: 'icon-button', type: 'button', title: tr('Удалить ссылку'), 'aria-label': tr('Удалить ссылку «{0}»', r.name), onclick: () => removeResource(editor, id, index) }, icon('minus', 14));
@@ -398,19 +398,13 @@ export function buildCodePanel(host: CodePanelHost): void {
     size.append(h('div', { class: 'code-sub' }, tr('До краёв «{0}»', String(d.get(parent, 'name')))), h('div', { class: 'code-grid' }, ...sides.map(([l, v]) => row(editor, l, `${round(v)}px`))));
   }
   if (round(d.get(id, 'rotation')) !== 0) size.append(row(editor, tr('Поворот'), `${round(d.get(id, 'rotation'))}°`));
-  if (d.get(id, 'opacity') < 1) size.append(row(editor, tr('Прозрачность'), `${Math.round(d.get(id, 'opacity') * 100)}%`));
+  if (d.get(id, 'opacity') < 1) size.append(row(editor, tr('Непрозрачность'), `${Math.round(d.get(id, 'opacity') * 100)}%`));
 
   if (host.compareChanges) {
     const compare = host.compareChanges;
     size.append(h('button', { class: 'text-button code-compare', type: 'button', title: tr('Этот слой в сохранённой версии рядом с ним сейчас: свойства и код'), onclick: () => compare() }, icon('clock', 14), tr('Сравнить изменения…')));
   }
 
-  // Focus view (step 7): a frame of the page shown alone.
-  if (editor.focusFrame === id) {
-    size.append(h('button', { class: 'text-button code-compare', type: 'button', title: tr('Вернуться ко всей странице (Esc)'), onclick: () => editor.setFocus(null) }, icon('fit', 14), tr('Вся страница')));
-  } else if (!editor.focusFrame && editor.focusableFrames().includes(id)) {
-    size.append(h('button', { class: 'text-button code-compare', type: 'button', title: tr('Только этот фрейм: остальное скрыто, выйти — Esc'), onclick: () => editor.setFocus(id) }, icon('fit', 14), tr('Фокус на фрейме')));
-  }
   if (host.openPlayground && (type === 'INSTANCE' || type === 'COMPONENT' || type === 'COMPONENT_SET')) {
     const open = host.openPlayground;
     size.append(h('button', { class: 'text-button code-compare', type: 'button', title: tr('Варианты и свойства компонента: картинка и код сразу, файл не меняется'), onclick: () => open() }, icon('component', 14), tr('Открыть в песочнице…')));

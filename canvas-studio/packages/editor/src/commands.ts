@@ -13,10 +13,11 @@ import { variantSetOf } from './multi-edit.ts';
 import { changeLang, savedNudge } from './prefs.ts';
 import { flipTextOnPath, putTextOnPath, takeTextOffPath } from './text-on-path.ts';
 import { VISIONS } from './vision.ts';
+import { isSlides } from './slides.ts';
 
 /** The handwritten font of «От руки» (FEAT-223). */
 const HANDWRITTEN_FONT = 'Caveat';
-import { copyBoardLook, fitSections, pasteBoardLook, toggleSectionContents } from './board-actions.ts';
+import { copyBoardLook, copyStickyText, fitSections, moveStickiesToSection, pasteBoardLook, toggleSectionContents } from './board-actions.ts';
 
 export interface Command {
   id: string;
@@ -44,6 +45,7 @@ export interface CommandHost {
   openFile: (accept?: string) => void;
   saveFile: (anonymous?: boolean) => void;
   /** «Проверка по дизайн-системе»: the report over the canvas (step 6). */
+  prepareHandoff?: () => void;
   checkDesign?: () => void;
   /** «Проверка доступности»: the report over the canvas (FEAT-222). */
   checkAccessibility?: () => void;
@@ -52,7 +54,9 @@ export interface CommandHost {
   importSvg: () => void;
   /** HTML page → layers (FEAT-036); 'prompt' — a page the model writes by a description (FEAT-172). */
   importHtml: (start?: 'prompt') => void;
+  openSlideDraft: () => void;
   /** The selected frame changed by a description (FEAT-172). */
+  resumeLayoutDraft?: () => void;
   editLayout: () => void;
   /** A .fig from Figma → a new file. */
   importFig: () => void;
@@ -80,12 +84,20 @@ export interface CommandHost {
   openTable: () => void;
   /** Waves generator (as the Get Waves plugin). */
   openWaves: () => void;
+  /** Fading dot grid. */
+  openDots: () => void;
+  openPatterns: () => void;
+  /** Rays and a spiral. */
+  openRays: () => void;
+  /** Circle, arch or torn mask on the selected picture. */
   /** Board: Mod+Enter on a sticky — a blank one beside it (FigJam). */
   boardNeighbour: () => void;
   /** Board: the name under one's stickies (FEAT-083). */
   boardName: () => void;
   /** Board: the list of sections and the mini-map. */
   boardSections?: () => void;
+  boardExtractSection?: () => void;
+  boardStepSection?: (step: -1 | 1) => void;
   boardMinimap?: () => void;
   toggleComments: () => void;
   replaceFonts: () => void;
@@ -102,7 +114,7 @@ export interface CommandHost {
   showVersions: () => void;
   /** «История просмотров…» (step 9). */
   showViewHistory: () => void;
-  /** «Тестирование на людях…»: tasks over the prototype, a link for respondents, results and heat maps. */
+  /** «Юзабилити-тесты…»: tasks over the prototype, a link for respondents, results and heat maps. */
   showUserTests?: () => void;
   /** «Сравнить изменения»: the selected layer in a saved version next to it now (step 7). */
   compareChanges?: () => void;
@@ -123,6 +135,7 @@ export interface CommandHost {
   translateText: () => void;
   /** Opens the ✦ menu of smart actions over the tool dock. */
   openSmart: () => void;
+  revealInLayers?: () => void;
   toggleUi: (which: 'all' | 'left' | 'right') => void;
   /** Where the tool panel stands; remembered in this browser. */
   setDockPlace: (place: 'bottom' | 'top' | 'left') => void;
@@ -177,7 +190,7 @@ export function createCommands(host: CommandHost): Command[] {
     // Prototype (section 13)
     { id: 'prototype.present', mode: 'design', label: tr('Просмотр прототипа'), group: tr('Прототип'), keys: ['Mod+Alt+Enter'], run: () => host.present(false) },
     { id: 'prototype.presentTab', mode: 'design', label: tr('Просмотр прототипа в новой вкладке'), group: tr('Прототип'), run: () => host.present(true) },
-    { id: 'prototype.userTests', mode: 'design', label: tr('Тестирование на людях…'), group: tr('Прототип'), keywords: 'тест юзабилити респонденты задание тепловая карта maze usability test heatmap', run: () => host.showUserTests?.() },
+    { id: 'prototype.userTests', mode: 'design', label: tr('Юзабилити-тесты…'), group: tr('Прототип'), keywords: 'тест юзабилити респонденты задание тепловая карта maze usability test heatmap', run: () => host.showUserTests?.() },
     { id: 'view.comments', label: tr('Показать или скрыть комментарии'), group: tr('Вид'), keys: ['Shift+C'], keywords: 'комментарии обсуждения метки comments pins', run: () => host.toggleComments() },
     { id: 'panel.design', mode: 'design', label: tr('Вкладка «Дизайн»'), group: tr('Вид'), run: () => e.prototype.setMode('design') },
     { id: 'panel.prototype', mode: 'design', label: tr('Вкладка «Прототип»'), group: tr('Вид'), keys: ['Shift+E'], run: () => {
@@ -186,6 +199,7 @@ export function createCommands(host: CommandHost): Command[] {
       else e.prototype.setMode(e.prototype.mode === 'prototype' ? 'design' : 'prototype');
     } },
     { id: 'panel.code', mode: 'design', label: tr('Вкладка «Код» (для разработчиков)'), group: tr('Вид'), keys: ['Shift+D'], run: () => e.prototype.setMode(e.prototype.mode === 'code' ? 'design' : 'code') },
+    { id: 'panel.approval', mode: 'design', label: tr('Вкладка «Согласования»'), group: tr('Вид'), keywords: 'согласование согласования утвердить принять доработка approval review sign off', run: () => e.prototype.setMode(e.prototype.mode === 'approval' ? 'design' : 'approval') },
     // Board tools (FEAT-083), keys as in FigJam.
     { id: 'tool.sticky', mode: 'board', label: tr('Инструмент: Стикер'), group: tr('Инструменты'), keys: ['S'], run: tool('sticky') },
     { id: 'tool.shape', mode: 'board', label: tr('Инструмент: Фигура'), group: tr('Инструменты'), keys: ['R'], run: () => {
@@ -213,10 +227,18 @@ export function createCommands(host: CommandHost): Command[] {
     } })),
     { id: 'board.sortColor', mode: 'board', label: tr('Упорядочить стикеры по цвету'), group: tr('Объект'), keywords: 'сортировать разделы группы sort', run: () => sortIntoSections(e, 'color') },
     { id: 'board.sortAuthor', mode: 'board', label: tr('Упорядочить стикеры по автору'), group: tr('Объект'), keywords: 'сортировать разделы группы sort', run: () => sortIntoSections(e, 'author') },
+    { id: 'board.sortTag', mode: 'board', label: tr('Упорядочить стикеры по тегу'), group: tr('Объект'), keywords: 'сортировать разделы группы хештег hashtag tag sort', run: () => sortIntoSections(e, 'tag') },
     { id: 'board.sortVotes', mode: 'board', label: tr('Упорядочить стикеры по голосам'), group: tr('Объект'), keywords: 'сортировать разделы группы sort', run: () => sortIntoSections(e, 'votes') },
     { id: 'board.sections', mode: 'board', label: tr('Разделы доски: перейти к разделу'), group: tr('Вид'), keywords: 'раздел секция навигация список sections navigate', run: () => host.boardSections?.() },
+    { id: 'board.previousSection', mode: 'board', label: tr('Предыдущий раздел'), group: tr('Вид'), keys: ['Alt+PageUp'], run: () => host.boardStepSection?.(-1) },
+    { id: 'board.nextSection', mode: 'board', label: tr('Следующий раздел'), group: tr('Вид'), keys: ['Alt+PageDown'], run: () => host.boardStepSection?.(1) },
+    { id: 'board.copyNotes', mode: 'board', label: tr('Копировать стикеры списком'), group: tr('Правка'), run: () => void copyStickyText(e, false) },
+    { id: 'board.copyTable', mode: 'board', label: tr('Копировать стикеры таблицей'), group: tr('Правка'), run: () => void copyStickyText(e, true) },
+    { id: 'board.moveStickies', mode: 'board', label: tr('Переместить в раздел…'), group: tr('Объект'), run: () => void moveStickiesToSection(e) },
     { id: 'board.minimap', mode: 'board', label: tr('Мини-карта: показать или скрыть'), group: tr('Вид'), keywords: 'карта обзор навигация minimap overview', run: () => host.boardMinimap?.() },
     { id: 'board.fitSection', mode: 'board', label: tr('Подогнать раздел под содержимое'), group: tr('Объект'), keywords: 'раздел секция размер fit section', run: () => fitSections(e) },
+    { id: 'board.extractSection', mode: 'board', label: tr('Вынести раздел в отдельную доску…'), group: tr('Объект'),
+      keywords: 'раздел новая доска extract section board', run: () => host.boardExtractSection?.() },
     { id: 'board.toggleSectionContents', mode: 'board', label: tr('Скрыть или показать содержимое раздела'), group: tr('Объект'), keywords: 'раздел секция свернуть hide section', run: () => toggleSectionContents(e) },
     { id: 'board.textToStickies', mode: 'board', label: tr('Разбить текст на стикеры'), group: tr('Объект'), keywords: 'список строки стикеры', run: () => textToStickies(e) },
     { id: 'board.myName', mode: 'board', label: tr('Как подписывать мои стикеры…'), group: tr('Вид'), keywords: 'имя автор подпись name author', run: () => host.boardName() },
@@ -269,6 +291,8 @@ export function createCommands(host: CommandHost): Command[] {
       else removeMeasurements(e, ids);
     } },
     { id: 'tool.eyedropper', label: tr('Пипетка: взять цвет с холста'), group: tr('Инструменты'), keys: ['I'], run: tool('eyedropper') },
+    { id: 'tool.colorHarmony', label: tr('Гармония цветов'), group: tr('Инструменты'),
+      keywords: 'пипетка цветовой круг палитра сочетания цвета eyedropper wheel color harmony palette', run: tool('color-harmony') },
     // Precision (stage 5)
     { id: 'help.open', label: tr('Справка: как пользоваться редактором'), group: tr('Справка'), keys: ['F1'], run: () => host.openHelp() },
     { id: 'help.example', label: tr('Открыть пример: обучающий файл'), group: tr('Справка'), run: () => host.openExample() },
@@ -283,7 +307,7 @@ export function createCommands(host: CommandHost): Command[] {
       },
     },
     { id: 'text.link', label: tr('Ссылка в тексте…'), group: tr('Текст'), run: () => host.editLink() },
-    { id: 'smart.open', mode: 'design', label: tr('Умные действия для выделения ✦'), group: tr('Объект'), keys: ['Mod+J'], run: () => host.openSmart() },
+    { id: 'smart.open', label: tr('Магия'), group: tr('Объект'), keys: ['Mod+J'], run: () => host.openSmart() },
     { id: 'text.translate', label: tr('Перевести текст…'), group: tr('Текст'), run: () => host.translateText() },
     {
       id: 'text.handwritten',
@@ -544,7 +568,7 @@ export function createCommands(host: CommandHost): Command[] {
     { id: 'view.rulers', label: tr('Линейки'), group: tr('Вид'), keys: ['Shift+R'], run: () => e.setView({ rulers: !e.view.rulers }) },
     { id: 'view.layoutGrids', label: tr('Показать / скрыть сетки колонок'), group: tr('Вид'), keys: [IS_MAC ? 'Ctrl+G' : 'Ctrl+Shift+4'], run: () => e.setView({ layoutGrids: !e.view.layoutGrids }) },
     { id: 'design.formats', mode: 'design', label: tr('Подогнать под форматы…'), group: tr('Объект'), keywords: 'форматы размеры пост сторис обложка вк телеграм ютуб превью баннер ресайз magic resize canva formats social', run: () => void import('./ui/formats-dialog.ts').then(({ openFormatsDialog }) => openFormatsDialog(e)) },
-    { id: 'a11y.check', mode: 'design', label: tr('Проверить доступность'), group: tr('Вид'), keywords: 'доступность контраст мелкий текст область нажатия кнопки экранный диктор порядок чтения дальтонизм accessibility a11y wcag stark tap target', run: () => host.checkAccessibility?.() },
+    { id: 'a11y.check', mode: 'design', label: tr('Проверить доступность'), group: tr('Вид'), keywords: 'доступность контраст мелкий текст область нажатия кнопки дальтонизм accessibility a11y wcag stark tap target', run: () => host.checkAccessibility?.() },
     ...VISIONS.map(([v, label]) => ({
       id: `view.vision.${v}`,
       label: v === 'normal' ? label : tr('Как видит человек: {0}', label.toLowerCase()),
@@ -572,7 +596,7 @@ export function createCommands(host: CommandHost): Command[] {
       e.toast(e.view.snapping ? tr('Привязка включена') : tr('Привязка выключена (Mod при перетаскивании отключает её на время)'));
     } },
     { id: 'guides.clear', label: tr('Удалить все направляющие страницы'), group: tr('Вид'), keys: [], run: () => e.clearGuides() },
-    { id: 'file.list', label: tr('Файлы: список, открыть, переименовать, удалить'), group: tr('Файл'), keys: ['Mod+O'], run: () => host.openFiles() },
+    { id: 'file.list', label: tr('Открыть список файлов'), group: tr('Файл'), keys: ['Mod+O'], run: () => host.openFiles() },
     { id: 'edit.find', label: tr('Найти и заменить…'), group: tr('Правка'), keys: ['Mod+F'], run: () => host.findReplace() },
     { id: 'layers.find', label: tr('Найти слой в панели слоёв'), group: tr('Вид'), run: () => host.findLayers() },
     { id: 'object.tidyUp', label: tr('Выстроить ровной сеткой'), group: tr('Выравнивание'), keys: [IS_MAC ? 'Ctrl+Alt+T' : 'Alt+Shift+T'], run: () => e.tidyUp() },
@@ -589,7 +613,7 @@ export function createCommands(host: CommandHost): Command[] {
     { id: 'file.branches', label: tr('Ветки…'), group: tr('Файл'), run: () => host.showBranches(false) },
     { id: 'file.newBranch', label: tr('Создать ветку…'), group: tr('Файл'), run: () => host.showBranches(true) },
     { id: 'file.branchUpdate', label: tr('Получить изменения из основного файла'), group: tr('Файл'), run: () => host.updateBranch() },
-    { id: 'file.branchMerge', label: tr('Слить ветку в основной файл…'), group: tr('Файл'), run: () => host.mergeBranch() },
+    { id: 'file.branchMerge', label: tr('Объединить ветку с основным файлом…'), group: tr('Файл'), run: () => host.mergeBranch() },
     { id: 'edit.history', label: tr('История действий…'), group: tr('Правка'), run: () => host.showHistory() },
     { id: 'edit.redo', label: tr('Повторить'), group: tr('Правка'), keys: ['Mod+Shift+Z', 'Ctrl+Y'], run: () => e.redo(), repeat: true },
     { id: 'edit.copy', label: tr('Копировать'), group: tr('Правка'), keys: ['Mod+C'], run: () => e.copy() },
@@ -602,10 +626,14 @@ export function createCommands(host: CommandHost): Command[] {
     { id: 'file.importSketch', label: tr('Импорт из Sketch (.sketch) — новым файлом…'), group: tr('Файл'), run: () => host.importSketch() },
     { id: 'file.importPptx', mode: 'design', label: tr('Импорт PowerPoint (.pptx): презентация…'), group: tr('Файл'), keywords: 'powerpoint pptx keynote импорт import презентация', run: () => host.openFile('.pptx') },
     { id: 'file.importHtml', mode: 'design', label: tr('Импорт HTML: страница или сайт → слои…'), group: tr('Файл'), run: () => host.importHtml() },
+    { id: 'smart.resumeDraft', mode: 'design', label: tr('Продолжить черновик ИИ…'), group: tr('Объект'), run: () => host.resumeLayoutDraft?.() },
     { id: 'smart.editLayout', mode: 'design', label: tr('Изменить выделенный макет по описанию…'), group: tr('Объект'), run: () => host.editLayout() },
-    { id: 'smart.generate', mode: 'design', label: tr('Макет по описанию: нейросеть сверстает экран…'), group: tr('Файл'), run: () => host.importHtml('prompt') },
+    { id: 'smart.generate', mode: 'design', label: isSlides(e.doc) ? tr('Слайд по описанию') : tr('Макет по описанию: нейросеть сверстает экран…'), group: tr('Файл'), run: () => host.importHtml('prompt') },
+    ...(isSlides(e.doc) ? [{ id: 'smart.slideDraft', mode: 'design' as const, label: tr('Презентация по тексту'), group: tr('Файл'), run: () => host.openSlideDraft() }] : []),
+    { id: 'smart.screenStates', mode: 'design', label: tr('Проверить состояния экрана'), group: tr('Объект'), hidden: isSlides(e.doc), run: () => void import('./ui/magic-actions.ts').then(({ checkScreenStates }) => checkScreenStates(e)) },
+    { id: 'smart.stickyTopics', mode: 'board', label: tr('Сгруппировать стикеры по темам'), group: tr('Объект'), run: () => void import('./ui/magic-actions.ts').then(({ groupStickiesByTopic }) => groupStickiesByTopic(e)) },
     { id: 'board.neighbour', mode: 'board', label: tr('Новый стикер рядом с выделенным'), group: tr('Правка'), keys: ['Mod+Enter'], keywords: 'sticky стикер рядом', run: () => host.boardNeighbour() },
-    { id: 'board.table', mode: 'board', label: tr('Таблица: вставить новую'), group: tr('Вставка'), keywords: 'table таблица ячейки строки столбцы excel сетка данные', run: () => host.openTable() },
+    { id: 'board.table', mode: 'board', label: tr('Вставить таблицу'), group: tr('Вставка'), keywords: 'table таблица ячейки строки столбцы excel сетка данные', run: () => host.openTable() },
     { id: 'board.stickers', mode: 'board', label: tr('Наклейки: «Круто!», «Идея», «Готово»…'), group: tr('Вставка'), keywords: 'stickers наклейки бейдж значок реакция', run: () => host.openStickers('stickers') },
     { id: 'board.components', mode: 'board', label: tr('Компоненты из файла и библиотек'), group: tr('Вставка'), keywords: 'components library библиотека компоненты ресурсы assets', run: () => host.openStickers('components') },
     { id: 'board.colors', mode: 'board', label: tr('Свои цвета доски…'), group: tr('Вид'), keywords: 'palette палитра цвета бренд brand colors свои', run: () => void import('./ui/board-colors.ts').then(({ openBoardColors }) => openBoardColors(e)) },
@@ -619,8 +647,11 @@ export function createCommands(host: CommandHost): Command[] {
     { id: 'design.content', mode: 'design', label: tr('Контент: имена, адреса, даты, цены, аватары'), group: tr('Вставка'), keywords: 'content reel контент данные имена аватары заполнить наборы', run: () => host.openContent() },
     { id: 'design.blob', mode: 'design', label: tr('Клякса: генератор абстрактных форм'), group: tr('Вставка'), keywords: 'blob blobs клякса форма абстрактная генератор пятно', run: () => host.openBlob() },
     { id: 'design.waves', mode: 'design', label: tr('Волны: генератор волн'), group: tr('Вставка'), keywords: 'waves wave get waves волны волна фон разделитель', run: () => host.openWaves() },
+    { id: 'design.dots', mode: 'design', label: tr('Точки: сетка с затуханием'), group: tr('Вставка'), keywords: 'dots dot grid fade точки сетка затухание фон', run: () => host.openDots() },
+    { id: 'design.patterns', mode: 'design', label: tr('Узоры'), group: tr('Вставка'), keywords: 'patterns stripes grid hatch узоры полосы клетка штриховка фон', run: () => host.openPatterns() },
+    { id: 'design.rays', mode: 'design', label: tr('Лучи и спираль'), group: tr('Вставка'), keywords: 'rays sunburst spiral лучи спираль солнце фон', run: () => host.openRays() },
     { id: 'design.backdrop', mode: 'design', label: tr('Градиентный фон: сетка и аврора'), group: tr('Вставка'), keywords: 'mesh gradient aurora background градиент фон сетка аврора пятна размытый слайд обложка', run: () => host.openBackdrop() },
-    { id: 'design.table', mode: 'design', label: tr('Таблица: вставить новую'), group: tr('Вставка'), keywords: 'table таблица ячейки строки столбцы excel сетка данные', run: () => host.openTable() },
+    { id: 'design.table', mode: 'design', label: tr('Вставить таблицу'), group: tr('Вставка'), keywords: 'table таблица ячейки строки столбцы excel сетка данные', run: () => host.openTable() },
     { id: 'design.doodle', mode: 'design', label: tr('Каракули: подчёркивание, обводка, стрелка от руки'), group: tr('Вставка'), keywords: 'doodle scribble underline circle arrow sparkle marker каракули подчеркнуть обвести стрелка искры звёздочка маркер галочка от руки', run: () => host.openDoodle() },
     { id: 'design.mockups', mode: 'design', label: tr('Макеты устройств: телефон, планшет, ноутбук, десктоп, часы…'), group: tr('Вставка'), keywords: 'mockup iphone android телефон планшет ноутбук', run: () => host.openDeviceMockups() },
     { id: 'file.exportPrint', mode: 'design', label: tr('Экспорт для печати (PDF)…'), group: tr('Файл'), keywords: 'печать типография вылеты метки реза cmyk 300 dpi preflight проверка перед печатью print bleed crop marks', run: () => host.exportPrint?.() },
@@ -674,11 +705,11 @@ export function createCommands(host: CommandHost): Command[] {
     { id: 'shape.intersect', label: tr('Оставить только пересечение'), group: tr('Фигуры'), keys: ['Alt+Shift+I'], run: () => e.booleanSelection('INTERSECT') },
     { id: 'shape.exclude', label: tr('Оставить всё, кроме пересечения'), group: tr('Фигуры'), keys: ['Alt+Shift+E'], run: () => e.booleanSelection('EXCLUDE') },
     { id: 'shape.builder', mode: 'design', label: tr('Конструктор фигур'), group: tr('Фигуры'), keys: ['Shift+M'], run: () => e.startShapeBuilder() },
-    { id: 'object.repeat', mode: 'design', label: tr('Инструмент: повтор в ряд'), group: tr('Фигуры'), run: () => e.addRepeat('LINEAR') },
-    { id: 'object.repeatRadial', mode: 'design', label: tr('Инструмент: повтор по кругу'), group: tr('Фигуры'), run: () => e.addRepeat('RADIAL') },
+    { id: 'object.repeat', mode: 'design', label: tr('Повторить слой в ряд'), group: tr('Фигуры'), run: () => e.addRepeat('LINEAR') },
+    { id: 'object.repeatRadial', mode: 'design', label: tr('Повторить слой по кругу'), group: tr('Фигуры'), run: () => e.addRepeat('RADIAL') },
     { id: 'brush.createStretch', mode: 'design', label: tr('Создать кисть: растягивающуюся'), group: tr('Фигуры'), run: () => e.createBrush('STRETCH') },
     { id: 'brush.createScatter', mode: 'design', label: tr('Создать кисть: рассыпную'), group: tr('Фигуры'), run: () => e.createBrush('SCATTER') },
-    { id: 'shape.flatten', label: tr('Слить в одну векторную фигуру'), group: tr('Фигуры'), keys: ['Mod+E', 'Alt+Shift+F'], run: () => e.flattenSelection() },
+    { id: 'shape.flatten', label: tr('Преобразовать в одну векторную фигуру'), group: tr('Фигуры'), keys: ['Mod+E', 'Alt+Shift+F'], run: () => e.flattenSelection() },
     { id: 'shape.outline', label: tr('Превратить обводку в фигуру'), group: tr('Фигуры'), keys: ['Mod+Alt+O'], run: () => e.outlineStroke() },
     { id: 'shape.mask', label: tr('Использовать как маску'), group: tr('Фигуры'), keys: ['Mod+Alt+M'], run: () => e.useAsMask() },
     { id: 'shape.editPoints', label: tr('Редактировать точки'), group: tr('Фигуры'), run: () => { const only = e.selection[0]; if (only) e.enterVectorEdit(only); } },
@@ -705,7 +736,7 @@ export function createCommands(host: CommandHost): Command[] {
     { id: 'object.removeAllAutoLayout', mode: 'design', label: tr('Убрать всю адаптивную раскладку'), group: tr('Объект'), keys: ['Alt+Shift+A'], keywords: 'remove all auto layout убрать раскладку везде вложенные', run: () => e.removeAllAutoLayout() },
     { id: 'component.create', label: tr('Создать компонент'), group: tr('Компоненты'), keys: ['Mod+Alt+K'], run: () => e.createComponent() },
     { id: 'component.createMany', label: tr('Создать несколько компонентов'), group: tr('Компоненты'), run: () => e.createComponents() },
-    { id: 'component.instance', label: tr('Поставить копию компонента'), group: tr('Компоненты'), run: () => e.createInstanceOfSelection() },
+    { id: 'component.instance', label: tr('Вставить копию компонента'), group: tr('Компоненты'), run: () => e.createInstanceOfSelection() },
     { id: 'component.detach', label: tr('Отвязать от компонента'), group: tr('Компоненты'), keys: ['Mod+Alt+B'], run: () => e.detachSelection() },
     { id: 'component.goToMain', label: tr('Перейти к компоненту-оригиналу'), group: tr('Компоненты'), run: () => e.goToMainComponent() },
     { id: 'component.restore', label: tr('Восстановить компонент'), group: tr('Компоненты'), run: () => e.restoreMainComponent() },
@@ -719,8 +750,8 @@ export function createCommands(host: CommandHost): Command[] {
     { id: 'component.addVariant', label: tr('Добавить вариант'), group: tr('Компоненты'), run: () => e.addVariant() },
     { id: 'object.toggleVisible', label: tr('Показать / скрыть'), group: tr('Объект'), keys: ['Mod+Shift+H'], run: () => e.toggleProp('visible') },
     { id: 'object.toggleLock', label: tr('Заблокировать / разблокировать (от случайных правок)'), group: tr('Объект'), keys: ['Mod+Shift+L'], run: () => e.toggleProp('locked') },
-    { id: 'object.forward', label: tr('Переместить выше'), group: tr('Объект'), keys: ['Mod+]'], run: () => e.reorder('forward') },
-    { id: 'object.backward', label: tr('Переместить ниже'), group: tr('Объект'), keys: ['Mod+['], run: () => e.reorder('backward') },
+    { id: 'object.forward', label: tr('Поднять слой на один уровень'), group: tr('Объект'), keys: ['Mod+]'], run: () => e.reorder('forward') },
+    { id: 'object.backward', label: tr('Опустить слой на один уровень'), group: tr('Объект'), keys: ['Mod+['], run: () => e.reorder('backward') },
     { id: 'object.front', label: tr('На передний план'), group: tr('Объект'), keys: ['Mod+Alt+]'], run: () => e.reorder('front') },
     { id: 'object.back', label: tr('На задний план'), group: tr('Объект'), keys: ['Mod+Alt+['], run: () => e.reorder('back') },
     { id: 'align.left', label: tr('Выровнять по левому краю'), group: tr('Выравнивание'), keys: ['Alt+A'], run: () => e.align('left') },
@@ -760,14 +791,17 @@ export function createCommands(host: CommandHost): Command[] {
     { id: 'view.zoomIn', label: tr('Приблизить'), group: tr('Вид'), keys: ['=', 'Mod+='], run: () => e.zoomStep(1), repeat: true },
     { id: 'view.zoomOut', label: tr('Отдалить'), group: tr('Вид'), keys: ['-', 'Mod+-'], run: () => e.zoomStep(-1), repeat: true },
     { id: 'view.zoom100', label: tr('Масштаб 100 %'), group: tr('Вид'), keys: ['Shift+0', 'Mod+0'], run: () => e.zoomTo(1) },
-    { id: 'view.fit', label: tr('Вписать всё'), group: tr('Вид'), keys: ['Shift+1'], run: () => e.zoomToFit() },
-    { id: 'view.fitSelection', label: tr('Вписать выделение'), group: tr('Вид'), keys: ['Shift+2'], run: () => e.zoomToSelection() },
+    { id: 'view.fit', label: tr('Показать содержимое страницы'), keywords: 'вписать всё zoom to fit', group: tr('Вид'), keys: ['Shift+1'], run: () => e.zoomToFit() },
+    { id: 'view.fitSelection', label: tr('Показать выделение целиком'), keywords: 'вписать выделение zoom to selection', group: tr('Вид'), keys: ['Shift+2'], run: () => e.zoomToSelection() },
+    { id: 'view.fitLastSelected', label: tr('Приблизить последний выбранный слой'), group: tr('Вид'), run: () => e.zoomToLastSelected() },
     { id: 'view.toggleUi', label: tr('Скрыть / показать интерфейс'), group: tr('Вид'), keys: ['Mod+\\'], run: () => host.toggleUi('all') },
+    { id: 'view.revealInLayers', label: tr('Показать в слоях'), group: tr('Вид'), run: () => host.revealInLayers?.() },
     { id: 'view.toggleLeft', label: tr('Скрыть / показать левую панель'), group: tr('Вид'), keys: ['Mod+Shift+\\'], run: () => host.toggleUi('left') },
     { id: 'view.variables', label: tr('Таблица переменных'), group: tr('Вид'), keys: [], run: () => host.openVariables() },
     { id: 'variables.toCode', label: tr('Переменные в код: CSS, SCSS, JS, Tailwind, Swift, Kotlin, Android…'), group: tr('Переменные'), keywords: 'токены код экспорт css scss tailwind swift kotlin android xml typescript javascript tokens code export', run: () => host.variablesToCode() },
     { id: 'variables.fromStyles', mode: 'design', label: tr('Преобразовать стили в переменные…'), group: tr('Переменные'), keywords: 'стили токены переменные styles to variables convert составные', run: () => host.stylesToVariables() },
     { id: 'design.site', mode: 'design', label: tr('Сайт дизайн-системы…'), group: tr('Переменные'), keywords: 'документация дизайн-система сайт zeroheight supernova токены компоненты стили гайдлайн styleguide docs', run: () => host.openDsSite?.() },
+    { id: 'design.handoff', mode: 'design', label: tr('Подготовить к передаче'), group: tr('Объект'), run: () => host.prepareHandoff?.() },
     { id: 'design.check', mode: 'design', label: tr('Проверить по дизайн-системе'), group: tr('Переменные'), keywords: 'проверка линтер дизайн-система отчёт переменные стили check designs lint audit design system', run: () => host.checkDesign?.() },
     {
       id: 'variables.bindUnbound',
@@ -780,9 +814,9 @@ export function createCommands(host: CommandHost): Command[] {
       },
     },
     { id: 'view.toggleRight', label: tr('Скрыть / показать правую панель'), group: tr('Вид'), keys: ['Mod+Alt+\\'], run: () => host.toggleUi('right') },
-    { id: 'live.chat', label: tr('Чат курсором'), group: tr('Вид'), keys: ['/'], run: () => host.cursorChat() },
+    { id: 'live.chat', label: tr('Показать сообщение у курсора'), group: tr('Вид'), keys: ['/'], run: () => host.cursorChat() },
     { id: 'live.emotes', label: tr('Эмоции и «Дай пять»'), group: tr('Вид'), keys: ['Y'], keywords: 'emote reaction эмодзи реакция дай пять high five', run: () => host.emotes() },
-    { id: 'live.spotlight', label: tr('Спотлайт: все наблюдают за мной'), group: tr('Вид'), keys: [], run: () => host.spotlight() },
+    { id: 'live.spotlight', keywords: 'спотлайт демонстрация следовать spotlight follow', label: tr('Демонстрация холста участникам'), group: tr('Вид'), keys: [], run: () => host.spotlight() },
     { id: 'view.palette', label: tr('Палитра команд'), group: tr('Вид'), keys: ['Mod+K', 'Mod+/'], run: () => host.openPalette() },
 
     // File
@@ -855,7 +889,7 @@ const SYNONYMS: Record<string, string> = {
   'view.settings': 'язык language размер шрифта крупнее масштаб интерфейса preferences',
   'prototype.present': 'просмотр демо показать play preview present',
   'live.spotlight': 'показать всем презентовать follow me',
-  'live.chat': 'сообщение написать chat message',
+  'live.chat': 'чат курсором сообщение написать соавторы cursor chat message',
   'align.distributeH': 'равные промежутки по горизонтали space evenly',
   'align.distributeV': 'равные промежутки по вертикали space evenly',
   'object.tidyUp': 'упорядочить сетка расставить tidy',

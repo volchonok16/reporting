@@ -219,27 +219,30 @@ export function equalSpacingSnap(moving: Rect, others: readonly Rect[], axis: 'x
 
 /** A rounded rectangle as one closed contour. */
 export function roundRectPath(x: number, y: number, w: number, h: number, radii: readonly [number, number, number, number]): VectorPath {
+  return { closed: true, points: roundRectCorners(x, y, w, h, radii).flat() };
+}
+
+function roundRectCorners(x: number, y: number, w: number, h: number, radii: readonly [number, number, number, number]): VectorPoint[][] {
   const max = Math.max(0, Math.min(w, h) / 2);
   const [tl, tr, br, bl] = radii.map((r) => Math.max(0, Math.min(max, r))) as [number, number, number, number];
-  const pts: VectorPoint[] = [];
-  const corner = (r: number, ax: number, ay: number, bx: number, by: number, cx: number, cy: number) => {
-    if (r === 0) {
-      pts.push({ x: cx, y: cy });
-      return;
-    }
-    pts.push({ x: ax, y: ay, out: { x: ax + (cx - ax) * KAPPA, y: ay + (cy - ay) * KAPPA } });
-    pts.push({ x: bx, y: by, in: { x: bx + (cx - bx) * KAPPA, y: by + (cy - by) * KAPPA } });
+  const corner = (r: number, ax: number, ay: number, bx: number, by: number, cx: number, cy: number): VectorPoint[] => {
+    if (r === 0) return [{ x: cx, y: cy }];
+    return [
+      { x: ax, y: ay, out: { x: ax + (cx - ax) * KAPPA, y: ay + (cy - ay) * KAPPA } },
+      { x: bx, y: by, in: { x: bx + (cx - bx) * KAPPA, y: by + (cy - by) * KAPPA } },
+    ];
   };
-  corner(tl, x, y + tl, x + tl, y, x, y);
-  corner(tr, x + w - tr, y, x + w, y + tr, x + w, y);
-  corner(br, x + w, y + h - br, x + w - br, y + h, x + w, y + h);
-  corner(bl, x + bl, y + h, x, y + h - bl, x, y + h);
-  return { closed: true, points: pts };
+  return [
+    corner(tl, x, y + tl, x + tl, y, x, y),
+    corner(tr, x + w - tr, y, x + w, y + tr, x + w, y),
+    corner(br, x + w, y + h - br, x + w - br, y + h, x + w, y + h),
+    corner(bl, x + bl, y + h, x, y + h - bl, x, y + h),
+  ];
 }
 
 /**
- * The area painted by a stroke with different weights per side, as two
- * contours filled with the even-odd rule (outer edge, inner edge).
+ * The area painted by a stroke with different weights per side, filled with
+ * the even-odd rule.
  * `weights` are [top, right, bottom, left].
  */
 export function sideStrokeRegion(
@@ -250,21 +253,25 @@ export function sideStrokeRegion(
   align: 'INSIDE' | 'CENTER' | 'OUTSIDE',
 ): VectorPath[] {
   const k = align === 'INSIDE' ? 0 : align === 'CENTER' ? 0.5 : 1;
-  const [t, r, b, l] = weights.map((v) => Math.max(0, v)) as [number, number, number, number];
+  const sides = weights.map((v) => Math.max(0, v)) as [number, number, number, number];
+  const [t, r, b, l] = sides;
+  if (sides.every((weight) => weight === 0)) return [];
   const out = [t * k, r * k, b * k, l * k] as const;
   const ins = [t * (1 - k), r * (1 - k), b * (1 - k), l * (1 - k)] as const;
   // Corner order: top-left (top+left), top-right, bottom-right, bottom-left.
   const cornerSides: [number, number][] = [[0, 3], [0, 1], [2, 1], [2, 3]];
   const outerRadii = radii.map((rad, i) => (rad > 0 ? rad + Math.max(out[cornerSides[i]![0]]!, out[cornerSides[i]![1]]!) : 0)) as [number, number, number, number];
   const innerRadii = radii.map((rad, i) => Math.max(0, rad - Math.max(ins[cornerSides[i]![0]]!, ins[cornerSides[i]![1]]!))) as [number, number, number, number];
-  const outer = roundRectPath(-out[3], -out[0], w + out[1] + out[3], h + out[0] + out[2], outerRadii);
+  const ow = w + out[1] + out[3];
+  const oh = h + out[0] + out[2];
+  const ox = 0 - out[3], oy = 0 - out[0];
   const iw = w - ins[1] - ins[3];
   const ih = h - ins[0] - ins[2];
-  if (iw <= 0 || ih <= 0) return [outer];
+  if (iw <= 0 || ih <= 0) return [roundRectPath(ox, oy, ow, oh, outerRadii)];
   if (radii.every((rad) => rad <= 0)) {
     // Square corners: the bands of the sides, without overlaps. Two contours would
     // share the edges of the zero sides, and smoothing leaves a hairline there.
-    const x0 = 0 - out[3], y0 = 0 - out[0], x1 = w + out[1], y1 = h + out[2];
+    const x0 = ox, y0 = oy, x1 = w + out[1], y1 = h + out[2];
     const ix1 = ins[3] + iw, iy1 = ins[0] + ih;
     const band = (ax: number, ay: number, bx: number, by: number) => roundRectPath(ax, ay, bx - ax, by - ay, [0, 0, 0, 0]);
     const bands: VectorPath[] = [];
@@ -274,7 +281,27 @@ export function sideStrokeRegion(
     if (x1 > ix1) bands.push(band(ix1, ins[0], x1, iy1));
     return bands;
   }
-  return [outer, roundRectPath(ins[3], ins[0], iw, ih, innerRadii)];
+  const outer = roundRectCorners(ox, oy, ow, oh, outerRadii);
+  const inner = roundRectCorners(ins[3], ins[0], iw, ih, innerRadii);
+  if (sides.every((weight) => weight > 0)) {
+    return [{ closed: true, points: outer.flat() }, { closed: true, points: inner.flat() }];
+  }
+  // Follow each consecutive run of painted sides and their corners. Omit
+  // coincident straight edges at zero-width sides so antialiasing can't show them.
+  const bands: VectorPath[] = [];
+  for (let side = 0; side < 4; side++) {
+    if (sides[side] === 0 || sides[(side + 3) % 4] !== 0) continue;
+    const corners = [side];
+    for (let at = side; sides[at]! > 0;) {
+      at = (at + 1) % 4;
+      corners.push(at);
+    }
+    const forward = corners.flatMap((i) => outer[i]!);
+    const backward = corners.flatMap((i) => inner[i]!).reverse()
+      .map(({ x, y, in: incoming, out: outgoing }) => ({ x, y, in: outgoing, out: incoming }));
+    bands.push({ closed: true, points: [...forward, ...backward] });
+  }
+  return bands;
 }
 
 // ---------- line ends (FR-DRW-062) ----------

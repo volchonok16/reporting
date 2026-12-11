@@ -311,11 +311,11 @@ export async function mergeBranch(host: BranchHost, branchId: string): Promise<v
   const extra = threads ? h('label', { class: 'merge-carry' }, carry, h('span', {}, tr('Перенести комментарии ветки в основной файл ({0})', threads))) : undefined;
   let before = '';
   MergeView.open(host, {
-    title: tr('Слить ветку «{0}» в «{1}»', name, host.fileName),
+    title: tr('Объединить ветку «{0}» с файлом «{1}»', name, host.fileName),
     base: parse(info.base),
     theirs,
     labels: { ours: tr('Основной'), theirs: tr('Ветка') },
-    applyLabel: tr('Слить'),
+    applyLabel: tr('Объединить ветку'),
     historyLabel: tr('Слияние ветки «{0}»', name),
     nothingText: tr('В ветке «{0}» нет изменений по сравнению с основным файлом.', name),
     extra,
@@ -698,7 +698,7 @@ export class BranchBar {
     this.changes = h('span', { class: 'branch-bar-changes' });
     this.getButton = h('button', { class: 'link-button', type: 'button', hidden: true, onclick: () => actions.update() }, tr('Получить изменения'));
     this.reviewEl = h('span', { class: 'branch-bar-review' });
-    const merge = h('button', { class: 'text-button primary branch-bar-merge', type: 'button', onclick: () => actions.merge() }, tr('Слить в основной…'));
+    const merge = h('button', { class: 'text-button primary branch-bar-merge', type: 'button', onclick: () => actions.merge() }, tr('Объединить с основным файлом…'));
     this.el = h(
       'div',
       { class: 'branch-bar', role: 'status' },

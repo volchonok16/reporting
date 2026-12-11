@@ -570,6 +570,11 @@ export function layoutRichText(style: RichStyle, maxWidth: number | null, api: T
         descent = Math.max(descent, m.descent + f.shift);
         height = Math.max(height, lineHeightOf(style.lineHeight, f.size));
       }
+      // A line shorter than its letters draws the tops above the box. A parent
+      // that clips its content then cuts them off, and the selection sits as a
+      // line through the glyphs. The line is at least as tall as the letters.
+      const content = ascent + descent;
+      if (height < content) height = content;
       // Half-leading, as in CSS: extra line height is split above and below the glyphs.
       const baseline = (height - (ascent + descent)) / 2 + ascent;
       let trailing = 0;

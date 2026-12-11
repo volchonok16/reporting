@@ -38,6 +38,78 @@ export function H2D_CHILD() {
     catch (e) { parent.postMessage(msg, '*'); }
   }
 
+  let sourceViewport = false;
+  window.addEventListener('message', async (ev) => {
+    if (ev.source !== parent || ev.data?.h2dCmd !== 'sourceViewport') return;
+    sourceViewport = true;
+    await waitReady();
+    // A newly installed iframe can report zero dimensions before its first layout.
+    for (let attempt = 0; attempt < 20 && (!innerWidth || !document.body?.offsetWidth); attempt++) await sleep(25);
+    const root = document.documentElement;
+    const body = document.body;
+    const viewport = document.querySelector('meta[name="viewport" i]')?.content ?? '';
+    const children = Array.from(body?.children ?? []).filter((el) =>
+      !el.matches('style, script, template, [data-h2d]') &&
+      getComputedStyle(el).display !== 'none' && !/^(absolute|fixed)$/.test(getComputedStyle(el).position));
+    const candidates = [root, body, children.length === 1 ? children[0] : null].filter(Boolean);
+    const length = (value) => /^\d+(?:\.\d+)?px$/i.test(value ?? '') ? parseFloat(value) : 0;
+    // Typed CSS values retain the distinction between pixel sizes and auto/percent.
+    // On engines without Typed OM, inspect active authored declarations.
+    function declared(el, axis) {
+      if (el.computedStyleMap) return length(String(el.computedStyleMap().get(axis)));
+      let value = '';
+      function visit(rules) {
+        for (const rule of rules) {
+          if (rule.type === CSSRule.MEDIA_RULE && !matchMedia(rule.conditionText).matches) continue;
+          if (rule.type === CSSRule.SUPPORTS_RULE && !CSS.supports(rule.conditionText)) continue;
+          if (rule.type === CSSRule.STYLE_RULE && el.matches(rule.selectorText)) {
+            value = rule.style.getPropertyValue(axis) || value;
+          } else if (rule.cssRules) visit(rule.cssRules);
+        }
+      }
+      for (const sheet of document.styleSheets) if (!sheet.disabled && (!sheet.media.length || matchMedia(sheet.media.mediaText).matches)) visit(sheet.cssRules);
+      return length(el.style.getPropertyValue(axis) || value);
+    }
+    const margin = (el, style, side) => {
+      const property = 'margin-' + side;
+      if (el.computedStyleMap?.().get(property)?.toString() === 'auto') return 0;
+      const value = px(style.getPropertyValue(property));
+      return !el.computedStyleMap && (side === 'left' || side === 'right') && value > 0 &&
+        Math.abs(px(style.marginLeft) + el.offsetWidth + px(style.marginRight) - innerWidth) < 1 &&
+        Math.abs(px(style.marginLeft) - px(style.marginRight)) < 1 ? 0 : value;
+    };
+    const size = (axis, fallback) => {
+      const fromMeta = Number(new RegExp('(?:^|[,; ]+)'+ axis + '\\s*=\\s*(\\d+)(?=\\s|[,;]|$)', 'i').exec(viewport)?.[1]);
+      if (fromMeta > 0 && fromMeta <= 16384) return fromMeta;
+      for (const el of candidates) {
+        if (!declared(el, axis)) continue;
+        const style = getComputedStyle(el);
+        const used = axis === 'width' ? el.offsetWidth + margin(el, style, 'left') + margin(el, style, 'right')
+          : el.offsetHeight + margin(el, style, 'top') + margin(el, style, 'bottom');
+        const gutter = el !== root && el !== body
+          ? axis === 'width' ? px(getComputedStyle(body).marginLeft) + px(getComputedStyle(body).marginRight)
+            : px(getComputedStyle(body).marginTop) + px(getComputedStyle(body).marginBottom)
+          : 0;
+        if (used > 0 && used + gutter <= 16384) return Math.ceil(used + gutter);
+      }
+      return fallback;
+    };
+    try {
+      const artboard = children.length === 1 ? children[0] : null;
+      if (artboard && declared(artboard, 'width') && declared(artboard, 'height')) {
+        for (const sibling of body.children) {
+          const exportControl = sibling.matches('button') && /\b(?:export|download)\w*\s*\(/i.test(sibling.getAttribute('onclick') ?? '');
+          if (exportControl && getComputedStyle(sibling).position === 'fixed') {
+            sibling.style.setProperty('visibility', 'hidden', 'important');
+          }
+        }
+      }
+      post({ kind: 'sourceViewport', viewport: { w: size('width', innerWidth), h: size('height', innerHeight) } });
+    } catch {
+      post({ kind: 'sourceViewport' });
+    }
+  });
+
   // The block drawn as a slide (a presentation imports only it, BUG-136): as wide as 40 % of the page
   // or more, the nearest to the asked proportions (within 3 %), of equals the largest; the same choice as
   // build.ts makes from the layers.
@@ -68,10 +140,34 @@ export function H2D_CHILD() {
   });
 
   window.addEventListener('message', function (ev) {
+    if (ev.source !== parent || ev.data?.h2dCmd !== 'previewRegions') return;
+    const regions = [];
+    const properties = ['color', 'backgroundColor', 'backgroundImage', 'boxShadow', 'border', 'borderRadius', 'opacity', 'font', 'letterSpacing', 'lineHeight', 'textDecoration', 'transform', 'objectFit', 'fill', 'stroke', 'filter'];
+    const elements = document.body ? [document.body, ...document.body.querySelectorAll('*')] : [];
+    const keys = new Map();
+    for (const el of elements.slice(0, 1200)) {
+      if (el.matches('script,style,link,meta,template') || el.closest('[data-h2d]')) continue;
+      const siblings = el.parentElement?.children;
+      const key = el.id ? 'id:' + el.id : (keys.get(el.parentElement) || '') + '/' + el.tagName + ':' + (siblings ? Array.prototype.indexOf.call(siblings, el) : 0);
+      keys.set(el, key);
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      if (!rect.width || !rect.height || style.visibility === 'hidden' || style.display === 'none') continue;
+      const text = [...el.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent).join('').trim();
+      const source = el.getAttribute('src') || el.getAttribute('d') || el.getAttribute('href') || '';
+      let hash = 2166136261;
+      const content = JSON.stringify([text, source, el.value, properties.map((prop) => style[prop])]);
+      for (let i = 0; i < content.length; i++) hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
+      regions.push({ key, hash, x: rect.left + scrollX, y: rect.top + scrollY, w: rect.width, h: rect.height });
+    }
+    post({ kind: 'previewRegions', regions });
+  });
+
+  window.addEventListener('message', function (ev) {
     var d = ev.data;
     if (!d || d.h2dCmd !== 'capture' || ev.source !== parent) return;
     run(d.opts || {}).then(function (res) {
-      post({ kind: 'result', tree: res.tree, images: res.images, stats: res.stats }, res.transfer);
+      post({ kind: 'result', tree: res.tree, images: res.images, fonts: res.fonts, stats: res.stats }, res.transfer);
     }, function (err) {
       post({ kind: 'error', message: (err && (err.stack || err.message)) || String(err) });
     });
@@ -101,9 +197,39 @@ export function H2D_CHILD() {
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   let csCache = new Map();
+  const scaleCache = new WeakMap();
+  const styleScales = new WeakMap();
+
+  // Client rects are in rendered pixels; computed font sizes and lengths are in layout pixels.
+  function visualScale(el) {
+    if (!el) return 1;
+    const known = scaleCache.get(el);
+    if (known !== undefined) return known;
+    const cs = getComputedStyle(el);
+    let scale = visualScale(el.parentElement);
+    if (cs.transform !== 'none') {
+      const m = new DOMMatrix(cs.transform);
+      if (m.is2D && m.a > 0 && Math.abs(m.a - m.d) < 0.0001 && Math.abs(m.b) < 0.0001 && Math.abs(m.c) < 0.0001) scale *= m.a;
+    }
+    if (cs.scale && cs.scale !== 'none') {
+      const [x, y = x, z = 1] = cs.scale.split(' ').map(Number);
+      if (x > 0 && x === y && z === 1) scale *= x;
+    }
+    scaleCache.set(el, scale);
+    return scale;
+  }
+
+  function visualLength(cs, value) {
+    return px(value) * (styleScales.get(cs) ?? 1);
+  }
+
   function gcs(el) {
     let c = csCache.get(el);
-    if (!c) { c = getComputedStyle(el); csCache.set(el, c); }
+    if (!c) {
+      c = getComputedStyle(el);
+      csCache.set(el, c);
+      styleScales.set(c, visualScale(el));
+    }
     return c;
   }
 
@@ -135,6 +261,100 @@ export function H2D_CHILD() {
 
   function families(ff) {
     return splitTop(ff || '', ',').map((s) => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+  }
+
+  function captureFonts(tree) {
+    const used = new Set();
+    const collect = (node) => {
+      for (const style of node.styles || []) {
+        for (const name of style.fam || []) if (name) used.add(String(name).toLowerCase());
+      }
+      for (const child of node.children || []) collect(child);
+    };
+    collect(tree);
+    const fonts = [];
+    const seen = new Set();
+    let total = 0;
+    // CSSOM rewrites "+" and "/" inside a data URL, and sometimes drops the
+    // payload. Read the original stylesheet text as well as the parsed rules.
+    function fontPayload(source) {
+      const match = /data:[^,]*;base64,([a-z0-9+/=\s%_-]+)/i.exec(source);
+      if (!match) return '';
+      let encoded = match[1].replace(/\s+/g, '');
+      if (encoded.indexOf('%') >= 0) {
+        try { encoded = decodeURIComponent(encoded); } catch (e) { /* keep */ }
+      }
+      return encoded.replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/=]/g, '');
+    }
+    function addFace(family, weight, weightRange, unicodeRange, italic, encoded) {
+      if (!encoded || encoded.length > 8 * 1024 * 1024 || total + encoded.length * 0.75 > 12 * 1024 * 1024) return false;
+      const key = JSON.stringify([family, weight, italic, weightRange, unicodeRange]);
+      if (seen.has(key)) return true;
+      let content;
+      try { content = atob(encoded); } catch (e) { return false; }
+      const tag = content.slice(0, 4);
+      const mime = tag === 'wOF2' ? 'font/woff2' : tag === 'wOFF' ? 'font/woff' : tag === 'OTTO' ? 'font/otf'
+        : tag === '\x00\x01\x00\x00' || tag === 'true' ? 'font/ttf' : null;
+      if (!mime) return false;
+      const bytes = Uint8Array.from(content, (ch) => ch.charCodeAt(0));
+      total += bytes.byteLength;
+      seen.add(key);
+      fonts.push({ family, weight, weightRange, unicodeRange, italic, mime, bytes });
+      return true;
+    }
+    const scan = (rules) => {
+      for (const rule of Array.from(rules).reverse()) {
+        if (fonts.length >= 48 || total >= 12 * 1024 * 1024) return;
+        if (rule.type === CSSRule.FONT_FACE_RULE) {
+          const css = rule.style;
+          const family = families(css.getPropertyValue('font-family'))[0];
+          if (!family || family.length > 128 || !used.has(family.toLowerCase())) continue;
+          const style = css.getPropertyValue('font-style');
+          const italic = /^(italic|oblique)\b/i.test(style);
+          const weights = css.getPropertyValue('font-weight').trim();
+          const range = /^(\d{1,4})\s+(\d{1,4})$/.exec(weights);
+          const weight = range ? 0 : weights === 'bold' ? 700 : Number(weights) || 400;
+          const weightRange = range ? range.slice(1).join(' ') : undefined;
+          const unicodeRange = css.getPropertyValue('unicode-range') || undefined;
+          for (const source of splitTop(css.getPropertyValue('src'), ',')) {
+            if (addFace(family, weight, weightRange, unicodeRange, italic, fontPayload(source))) break;
+          }
+        } else if (rule.cssRules) {
+          if (rule.type === CSSRule.MEDIA_RULE && !matchMedia(rule.conditionText).matches) continue;
+          if (rule.type === CSSRule.SUPPORTS_RULE && !CSS.supports(rule.conditionText)) continue;
+          scan(rule.cssRules);
+        }
+      }
+    };
+    for (const sheet of Array.from(document.styleSheets).reverse()) {
+      try {
+        if (!sheet.disabled && (!sheet.media.mediaText || matchMedia(sheet.media.mediaText).matches)) scan(sheet.cssRules);
+      } catch { /* CSS from outside the import sandbox is not available. */ }
+    }
+    const faceRule = /@font-face\s*\{([^}]*)\}/gi;
+    for (const el of document.querySelectorAll('style')) {
+      const css = el.textContent || '';
+      let block;
+      while ((block = faceRule.exec(css))) {
+        if (fonts.length >= 48 || total >= 12 * 1024 * 1024) break;
+        const body = block[1];
+        const family = families((/font-family\s*:\s*([^;}]+)/i.exec(body) || [])[1] || '')[0];
+        if (!family || family.length > 128 || !used.has(family.toLowerCase())) continue;
+        const slant = ((/font-style\s*:\s*([^;}]+)/i.exec(body) || [])[1] || '').trim();
+        const italic = /^(italic|oblique)\b/i.test(slant);
+        const weights = ((/font-weight\s*:\s*([^;}]+)/i.exec(body) || [])[1] || '').trim();
+        const range = /^(\d{1,4})\s+(\d{1,4})$/.exec(weights);
+        const weight = range ? 0 : weights === 'bold' ? 700 : Number(weights) || 400;
+        const weightRange = range ? range.slice(1).join(' ') : undefined;
+        const unicodeRange = ((/unicode-range\s*:\s*([^;}]+)/i.exec(body) || [])[1] || '').trim() || undefined;
+        const src = (/src\s*:([\s\S]*)/i.exec(body) || [])[1] || '';
+        for (const source of splitTop(src, ',')) {
+          if (addFace(family, weight, weightRange, unicodeRange, italic, fontPayload(source))) break;
+        }
+      }
+      faceRule.lastIndex = 0;
+    }
+    return fonts;
   }
 
   // --- Цвета. Быстрый путь для rgb(); всё остальное (oklch, color(), lab…) — через canvas.
@@ -974,11 +1194,11 @@ export function H2D_CHILD() {
       fam: families(cs.fontFamily),
       w: parseInt(cs.fontWeight, 10) || 400,
       it: cs.fontStyle !== 'normal',
-      size: r2(px(cs.fontSize)),
+      size: r2(visualLength(cs, cs.fontSize)),
       fills: textFills(el, cs),
       deco: decoFor(el, stopEl || el),
-      ls: cs.letterSpacing === 'normal' ? 0 : r2(px(cs.letterSpacing)),
-      lh: cs.lineHeight === 'normal' ? null : r2(px(cs.lineHeight)),
+      ls: cs.letterSpacing === 'normal' ? 0 : r2(visualLength(cs, cs.letterSpacing)),
+      lh: cs.lineHeight === 'normal' ? null : r2(visualLength(cs, cs.lineHeight)),
       tc: TC[cs.textTransform] || 'ORIGINAL',
       href: href
     };
@@ -1006,8 +1226,8 @@ export function H2D_CHILD() {
   }
 
   function contentBox(cs, box) {
-    const bl = px(cs.borderLeftWidth), br = px(cs.borderRightWidth), bt = px(cs.borderTopWidth), bb = px(cs.borderBottomWidth);
-    const pl = px(cs.paddingLeft), pr = px(cs.paddingRight), pt = px(cs.paddingTop), pb = px(cs.paddingBottom);
+    const bl = visualLength(cs, cs.borderLeftWidth), br = visualLength(cs, cs.borderRightWidth), bt = visualLength(cs, cs.borderTopWidth), bb = visualLength(cs, cs.borderBottomWidth);
+    const pl = visualLength(cs, cs.paddingLeft), pr = visualLength(cs, cs.paddingRight), pt = visualLength(cs, cs.paddingTop), pb = visualLength(cs, cs.paddingBottom);
     return { x: box.ax + bl + pl, y: box.ay + bt + pt, w: Math.max(0, box.w - bl - br - pl - pr), h: Math.max(0, box.h - bt - bb - pt - pb) };
   }
 
@@ -1020,13 +1240,13 @@ export function H2D_CHILD() {
       c.height = Math.max(1, Math.ceil(rect.height * scale));
       const ctx = c.getContext('2d');
       ctx.scale(scale, scale);
-      ctx.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+      ctx.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + visualLength(cs, cs.fontSize) + 'px ' + cs.fontFamily;
       const fills = parseColor(cs.color);
       ctx.fillStyle = fills ? 'rgba(' + Math.round(fills.r * 255) + ',' + Math.round(fills.g * 255) + ',' + Math.round(fills.b * 255) + ',' + fills.a + ')' : '#000';
       ctx.textBaseline = 'alphabetic';
       const m = ctx.measureText(text);
-      const asc = m.fontBoundingBoxAscent || m.actualBoundingBoxAscent || px(cs.fontSize) * 0.8;
-      const desc = m.fontBoundingBoxDescent || m.actualBoundingBoxDescent || px(cs.fontSize) * 0.2;
+      const asc = m.fontBoundingBoxAscent || m.actualBoundingBoxAscent || visualLength(cs, cs.fontSize) * 0.8;
+      const desc = m.fontBoundingBoxDescent || m.actualBoundingBoxDescent || visualLength(cs, cs.fontSize) * 0.2;
       ctx.fillText(text, 0, asc + (rect.height - asc - desc) / 2);
       const id = registerBytes(canvasBytes(c));
       return {
@@ -1067,7 +1287,7 @@ export function H2D_CHILD() {
       if (tag === 'wbr') continue;
       const cs = gcs(n);
       if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-      const before = px(cs.marginLeft) + px(cs.paddingLeft), after = px(cs.marginRight) + px(cs.paddingRight);
+      const before = visualLength(cs, cs.marginLeft) + visualLength(cs, cs.paddingLeft), after = visualLength(cs, cs.marginRight) + visualLength(cs, cs.paddingRight);
       if (before > 1.5) runs.push({ gap: before, el: n });
       collectRuns(n, runs);
       if (after > 1.5) runs.push({ gap: after, el: n });
@@ -1176,7 +1396,7 @@ export function H2D_CHILD() {
       return rasterTextNode(txt.chars.trim(), cs, { left: union.left, top: first.top, width: union.right - union.left, height: lines[lines.length - 1].bottom - first.top }, z);
     }
 
-    let lh = cs.lineHeight === 'normal' ? null : px(cs.lineHeight);
+    let lh = cs.lineHeight === 'normal' ? null : visualLength(cs, cs.lineHeight);
     const firstH = first.bottom - first.top;
     const cb = contentBox(cs, box);
     if (!lh) {
@@ -1270,7 +1490,7 @@ export function H2D_CHILD() {
       all.push(...rs);
     }
     if (groupLines(all).length !== 1) return null;
-    const fs = px(cs.fontSize) || 16;
+    const fs = visualLength(cs, cs.fontSize) || 16;
     for (let i = 1; i < items.length; i++) {
       const gap = items[i].l - items[i - 1].r;
       if (gap < -1 || gap > Math.max(48, fs * 3)) return null;
@@ -1283,8 +1503,8 @@ export function H2D_CHILD() {
   function spaceWidth(el) {
     const c = gcs(el);
     if (!spaceCtx) spaceCtx = document.createElement('canvas').getContext('2d');
-    spaceCtx.font = c.fontStyle + ' ' + c.fontWeight + ' ' + c.fontSize + ' ' + c.fontFamily;
-    return spaceCtx.measureText(' ').width || px(c.fontSize) * 0.28;
+    spaceCtx.font = c.fontStyle + ' ' + c.fontWeight + ' ' + visualLength(c, c.fontSize) + 'px ' + c.fontFamily;
+    return spaceCtx.measureText(' ').width || visualLength(c, c.fontSize) * 0.28;
   }
 
   function flexRowText(el, cs, box, items, z) {
@@ -1349,7 +1569,7 @@ export function H2D_CHILD() {
 
     const style = textStyle(pe, cs, pe);
     if (!style.fills) return;
-    let lh = cs.lineHeight === 'normal' ? null : px(cs.lineHeight);
+    let lh = cs.lineHeight === 'normal' ? null : visualLength(cs, cs.lineHeight);
     if (!lh) { lh = r2(rects[0].height); style.lh = lh; }
     const effects = parseShadows(cs.textShadow, true);
     const lines = [];
@@ -1369,7 +1589,7 @@ export function H2D_CHILD() {
         }
         if (isLast) {
           const pr = pe.getBoundingClientRect();
-          const contentRight = pr.right - px(cs.borderRightWidth) - px(cs.paddingRight);
+          const contentRight = pr.right - visualLength(cs, cs.borderRightWidth) - visualLength(cs, cs.paddingRight);
           if (contentRight > right) right = contentRight;
         }
         const text = collapse ? data.replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '') : data.replace(/^\n|\n$/g, '');
@@ -1464,8 +1684,7 @@ export function H2D_CHILD() {
   /** Заходит ли кто-то из детей элемента на его рамку (sides — ширины сторон в px вёрстки). */
   function childCrossesBorder(el, sides) {
     const r = el.getBoundingClientRect();
-    const s = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1;
-    const [t, rt, b, l] = sides.map((side) => side.w * s);
+    const [t, rt, b, l] = sides.map((side) => side.w);
     for (const c of el.children) {
       const cr = c.getBoundingClientRect();
       if (cr.width <= 0 || cr.height <= 0) continue;
@@ -1479,7 +1698,7 @@ export function H2D_CHILD() {
     let has = false;
     const fills = [];
     const bgClipText = cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text';
-    const bl = px(cs.borderLeftWidth), br = px(cs.borderRightWidth), bt = px(cs.borderTopWidth), bb = px(cs.borderBottomWidth);
+    const bl = visualLength(cs, cs.borderLeftWidth), br = visualLength(cs, cs.borderRightWidth), bt = visualLength(cs, cs.borderTopWidth), bb = visualLength(cs, cs.borderBottomWidth);
     const area = { x: bl, y: bt, w: Math.max(0.01, box.w - bl - br), h: Math.max(0.01, box.h - bt - bb) };
 
     if (!bgClipText && !skipBgFor.has(el)) {
@@ -1531,7 +1750,7 @@ export function H2D_CHILD() {
 
     // Рамки
     const sides = ['Top', 'Right', 'Bottom', 'Left'].map((s) => {
-      const w = px(cs['border' + s + 'Width']);
+      const w = visualLength(cs, cs['border' + s + 'Width']);
       const style = cs['border' + s + 'Style'];
       const c = parseColor(cs['border' + s + 'Color']);
       const vis = w > 0 && style !== 'none' && style !== 'hidden' && c && c.a > 0.01;
@@ -1567,18 +1786,21 @@ export function H2D_CHILD() {
           childrenOut.push({ ci: { helper: true }, t: 'RECT', name: 'border-' + ['top', 'right', 'bottom', 'left'][i], ax: box.ax + geo[i][0], ay: box.ay + geo[i][1], w: geo[i][2], h: geo[i][3], fills: [solid(s.c)], z: [-1, 0, ord++] });
         });
       }
-    } else if (cs.outlineStyle && cs.outlineStyle !== 'none' && px(cs.outlineWidth) > 0) {
+    } else if (cs.outlineStyle && cs.outlineStyle !== 'none' && visualLength(cs, cs.outlineWidth) > 0) {
       const oc = parseColor(cs.outlineColor);
       if (oc && oc.a > 0.01) {
         has = true;
-        const ow = r2(px(cs.outlineWidth));
+        const ow = r2(visualLength(cs, cs.outlineWidth));
         node.stroke = { paint: solid(oc), w: [ow, ow, ow, ow], align: 'OUTSIDE' };
       }
     }
 
     // Скругления
     const radii = [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius]
-      .map((v) => r2(Math.min(radiusVal(v, box.w, box.h), Math.min(box.w, box.h) / 2)));
+      .map((v) => {
+        const scale = styleScales.get(cs) ?? 1;
+        return r2(Math.min(radiusVal(v, box.w / scale, box.h / scale) * scale, Math.min(box.w, box.h) / 2));
+      });
     if (radii.some((r) => r > 0)) {
       node.radii = radii;
       if (borderLayer) borderLayer.radii = radii;
@@ -1776,7 +1998,7 @@ export function H2D_CHILD() {
       }
       st.href = null;
       st.deco = 'NONE';
-      const lh = cs.lineHeight === 'normal' ? r2(px(cs.fontSize) * 1.2) : px(cs.lineHeight);
+      const lh = cs.lineHeight === 'normal' ? r2(visualLength(cs, cs.fontSize) * 1.2) : visualLength(cs, cs.lineHeight);
       st.lh = lh;
       const isArea = tag === 'textarea';
       const center = /^(submit|button|reset)$/.test(type);
@@ -1796,7 +2018,7 @@ export function H2D_CHILD() {
       const size = 10;
       const n = {
         t: 'SVG', name: 'chevron', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><path d="M1.5 3.5L5 7l3.5-3.5" fill="none" stroke="' + hex(c) + '" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        ax: box.ax + box.w - px(cs.borderRightWidth) - 6 - size, ay: box.ay + (box.h - size) / 2, w: size, h: size, z: [3, 0, ord++]
+        ax: box.ax + box.w - visualLength(cs, cs.borderRightWidth) - 6 - size, ay: box.ay + (box.h - size) / 2, w: size, h: size, z: [3, 0, ord++]
       };
       svgTasks.push(n);
       node.children.push(n);
@@ -1855,9 +2077,9 @@ export function H2D_CHILD() {
     range.selectNodeContents(el);
     const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.1 && r.height > 0.1);
     const first = rects.length ? rects.reduce((a, r) => (r.top < a.top ? r : a)) : null;
-    const fs = px(cs.fontSize);
-    const lh = cs.lineHeight === 'normal' ? null : px(cs.lineHeight);
-    let y = box.ay + px(cs.borderTopWidth) + px(cs.paddingTop);
+    const fs = visualLength(cs, cs.fontSize);
+    const lh = cs.lineHeight === 'normal' ? null : visualLength(cs, cs.lineHeight);
+    let y = box.ay + visualLength(cs, cs.borderTopWidth) + visualLength(cs, cs.paddingTop);
     if (first) y = first.top + sy - (lh ? (lh - first.height) / 2 : 0);
     const W = Math.ceil(fs * (0.65 * text.length + 0.5));
     return {
@@ -2766,6 +2988,21 @@ export function H2D_CHILD() {
 
   function countTree(n) { let c = 1; if (n.children) for (const ch of n.children) c += countTree(ch); return c; }
 
+  // Slide generators use these containers to fit display text at runtime.
+  // Reproduce that layout in the sandbox without executing scripts from the file.
+  function fitSlideText() {
+    for (const el of [...document.querySelectorAll('.fitbox-h .fit, .fitbox-n .fit')].slice(0, 100)) {
+      const box = el.closest('.fitbox-h, .fitbox-n');
+      if (!box.clientWidth || !box.clientHeight) continue;
+      if (el.style.fontSize) continue;
+      let size = 120;
+      el.style.fontSize = size + 'px';
+      while ((el.scrollHeight > box.clientHeight + 2 || el.scrollWidth > box.clientWidth + 2) && size > 16) {
+        el.style.fontSize = --size + 'px';
+      }
+    }
+  }
+
   // =======================================================================
   async function run(opts) {
     OPTS = opts;
@@ -2789,6 +3026,7 @@ export function H2D_CHILD() {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
 
     status(TT('analyze'));
+    if (sourceViewport) fitSlideText();
     materializePseudos();
     stripRotations();
     csCache = new Map();
@@ -2803,7 +3041,7 @@ export function H2D_CHILD() {
     status(TT('layers'));
     const de = document.documentElement, body = document.body;
     const dcs = gcs(de), bcs = body ? gcs(body) : null;
-    const pageW = window.innerWidth;
+    const pageW = sourceViewport ? Math.max(innerWidth, de.scrollWidth, body?.scrollWidth ?? 0) : innerWidth;
     const pageH = Math.max(de.scrollHeight, body ? body.scrollHeight : 0, window.innerHeight);
     PAGE_H = pageH;
     let rootFills = [solid({ r: 1, g: 1, b: 1, a: 1 })];
@@ -2842,7 +3080,9 @@ export function H2D_CHILD() {
     const transfer = [];
     const seen = new Set();
     for (const im of images) if (im.bytes && !seen.has(im.bytes.buffer)) { seen.add(im.bytes.buffer); transfer.push(im.bytes.buffer); }
-    return { tree: tree, images: images, stats: { nodes: countTree(tree), images: images.length }, transfer: transfer };
+    const fonts = captureFonts(tree);
+    for (const font of fonts) transfer.push(font.bytes.buffer);
+    return { tree: tree, images: images, fonts, stats: { nodes: countTree(tree), images: images.length }, transfer: transfer };
   }
   // Simmetrika: tell the editor the runtime is in place, so it can send "capture".
   post({ kind: 'installed' });

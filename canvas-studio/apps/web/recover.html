@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Восстановление загрузки · Симметрика</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 38rem; margin: 10vh auto; padding: 0 1.25rem; }
+    button { font: inherit; padding: .4rem .8rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Восстановление загрузки</h1>
+    <p>Обновите кэш интерфейса Симметрики, если сайт открывается пустым. Локальные файлы и сеанс входа сохранятся.</p>
+    <button type="button" id="reset">Обновить кэш интерфейса</button>
+    <p id="status" role="status"></p>
+    <a href="/" id="open-app">Открыть Симметрику</a>
+  </main>
+  <script>
+    const button = document.getElementById('reset');
+    const status = document.getElementById('status');
+    let destination = new URL('/', location.href);
+    try {
+      const path = new URLSearchParams(location.hash.slice(1)).get('return');
+      if (path) {
+        const candidate = new URL(path, location.origin);
+        if (candidate.origin === location.origin && (candidate.pathname === '/' || candidate.pathname === '/index.html')) {
+          destination = candidate;
+        }
+      }
+    } catch {
+      // A malformed bookmark can still recover the home page.
+    }
+    const retry = new URL(destination.href);
+    retry.searchParams.set('recovered', String(Date.now()));
+    document.getElementById('open-app').href = retry.href;
+    let resetting;
+    async function resetCache() {
+      if ('serviceWorker' in navigator) {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        for (const registration of registrations) {
+          const worker = registration.active || registration.waiting || registration.installing;
+          if (registration.scope === new URL('/', location.href).href &&
+              worker && new URL(worker.scriptURL).pathname === '/sw.js') await registration.unregister();
+        }
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter((key) => /^cs-[0-9a-f]{12}$/.test(key)).map((key) => caches.delete(key)));
+      }
+    }
+    async function recover() {
+      button.disabled = true;
+      status.textContent = 'Обновляю кэш интерфейса…';
+      let timer;
+      try {
+        resetting ||= resetCache().finally(() => { resetting = undefined; });
+        const finished = await Promise.race([
+          resetting.then(() => true),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(false), 8000); }),
+        ]);
+        if (finished) location.replace(retry.href);
+        else status.textContent = 'Браузер долго отвечает. Можно открыть Симметрику сейчас или повторить обновление кэша.';
+      } catch {
+        status.textContent = 'Браузер не дал обновить кэш. Попробуйте ещё раз.';
+      } finally {
+        clearTimeout(timer);
+        button.disabled = false;
+      }
+    }
+    button.addEventListener('click', recover);
+    if (new URLSearchParams(location.search).get('auto') === '1') void recover();
+  </script>
+</body>
+</html>

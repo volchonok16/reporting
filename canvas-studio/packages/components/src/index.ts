@@ -10,3 +10,4 @@ export * from './expr.ts';
 export * from './repeat.ts';
 export * from './breakpoints.ts';
 export * from './formats.ts';
+export * from './font-style.ts';

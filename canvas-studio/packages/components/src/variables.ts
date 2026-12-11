@@ -23,6 +23,7 @@
 
 import { parseEasing, tr } from '#core';
 import { evaluate, ExprError, formatValue, parseExpr, type Expr, type ExprValue } from './expr.ts';
+import { parseFontStyle } from './font-style.ts';
 import {
   cloneValue,
   isAlias,
@@ -57,6 +58,8 @@ export interface FieldSpec {
   /** Scope this field belongs to (for filtering the variable list). */
   scope(nodeType: NodeType): VariableScope | null;
   read(doc: Document, id: NodeId): VariableLiteral | undefined;
+  /** Converts a variable's value to the representation returned by read. */
+  project?(value: VariableLiteral): VariableLiteral | undefined;
   /** Writes the value; returns false when the field does not apply (e.g. a gradient paint). */
   write(doc: Document, tx: Transaction, id: NodeId, value: VariableLiteral): boolean;
 }
@@ -79,10 +82,76 @@ const num = (field: string, prop: PropKey, label: string, scope: VariableScope |
   },
 });
 
+function tupleNumber(
+  prop: 'cornerRadii' | 'strokeWeights',
+  base: 'cornerRadius' | 'strokeWeight',
+  index: number,
+  label: string,
+  scope: VariableScope,
+): FieldSpec {
+  return {
+    field: `${prop}/${index}`, prop, type: 'FLOAT', label, scope: () => scope,
+    read: (doc, id) => doc.get(id, prop)?.[index] ?? doc.get(id, base),
+    write: (doc, tx, id, value) => {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+      const current = doc.get(id, prop);
+      const uniform = doc.get(id, base);
+      const next: [number, number, number, number] = current ? [...current] : [uniform, uniform, uniform, uniform];
+      next[index] = Math.max(0, value);
+      if (!current || !valueEquals(current, next)) tx.set(id, prop, next);
+      return true;
+    },
+  };
+}
+
+function pixelLimit(prop: 'minWidth' | 'maxWidth' | 'minHeight' | 'maxHeight', label: string): FieldSpec {
+  return {
+    field: prop, prop, type: 'FLOAT', label, scope: () => 'WIDTH_HEIGHT',
+    read: (doc, id) => {
+      const length = doc.get(id, prop);
+      return length?.unit === 'PX' ? length.value : undefined;
+    },
+    write: (doc, tx, id, value) => {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+      const next = { unit: 'PX' as const, value: Math.max(0, value) };
+      if (!valueEquals(doc.get(id, prop), next)) tx.set(id, prop, next);
+      return true;
+    },
+  };
+}
+
+function fontStyleField(prop: 'fontWeight' | 'italic'): FieldSpec {
+  const project = (value: VariableLiteral) => {
+    if (typeof value !== 'string' || !value) return undefined;
+    const style = parseFontStyle(value);
+    return prop === 'fontWeight' ? style.weight : style.italic;
+  };
+  return {
+    field: `fontStyle/${prop}`, prop, type: 'STRING',
+    label: prop === 'fontWeight' ? tr('Начертание') : tr('Курсив'), scope: () => null,
+    project,
+    read: (doc, id) => doc.get(id, prop),
+    write: (doc, tx, id, value) => {
+      const next = project(value);
+      if (next === undefined) return false;
+      if (doc.get(id, prop) !== next) tx.set(id, prop, next);
+      return true;
+    },
+  };
+}
+
 const FIXED_FIELDS: FieldSpec[] = [
   num('width', 'width', tr('Ширина'), 'WIDTH_HEIGHT', { min: 0 }),
   num('height', 'height', tr('Высота'), 'WIDTH_HEIGHT', { min: 0 }),
   num('cornerRadius', 'cornerRadius', tr('Скругление'), 'CORNER_RADIUS', { min: 0 }),
+  tupleNumber('cornerRadii', 'cornerRadius', 0, tr('Верхний левый угол'), 'CORNER_RADIUS'),
+  tupleNumber('cornerRadii', 'cornerRadius', 1, tr('Верхний правый угол'), 'CORNER_RADIUS'),
+  tupleNumber('cornerRadii', 'cornerRadius', 2, tr('Нижний правый угол'), 'CORNER_RADIUS'),
+  tupleNumber('cornerRadii', 'cornerRadius', 3, tr('Нижний левый угол'), 'CORNER_RADIUS'),
+  pixelLimit('minWidth', tr('Мин. ширина')),
+  pixelLimit('maxWidth', tr('Макс. ширина')),
+  pixelLimit('minHeight', tr('Мин. высота')),
+  pixelLimit('maxHeight', tr('Макс. высота')),
   num('itemSpacing', 'itemSpacing', tr('Промежуток'), 'GAP'),
   num('counterAxisSpacing', 'counterAxisSpacing', tr('Промежуток между рядами'), 'GAP'),
   num('paddingTop', 'paddingTop', tr('Отступ сверху'), 'GAP', { min: 0 }),
@@ -90,6 +159,10 @@ const FIXED_FIELDS: FieldSpec[] = [
   num('paddingBottom', 'paddingBottom', tr('Отступ снизу'), 'GAP', { min: 0 }),
   num('paddingLeft', 'paddingLeft', tr('Отступ слева'), 'GAP', { min: 0 }),
   num('strokeWeight', 'strokeWeight', tr('Толщина обводки'), 'STROKE_WIDTH', { min: 0 }),
+  tupleNumber('strokeWeights', 'strokeWeight', 0, tr('Обводка сверху'), 'STROKE_WIDTH'),
+  tupleNumber('strokeWeights', 'strokeWeight', 1, tr('Обводка справа'), 'STROKE_WIDTH'),
+  tupleNumber('strokeWeights', 'strokeWeight', 2, tr('Обводка снизу'), 'STROKE_WIDTH'),
+  tupleNumber('strokeWeights', 'strokeWeight', 3, tr('Обводка слева'), 'STROKE_WIDTH'),
   // Opacity variables are percentages, as in Figma.
   { ...num('opacity', 'opacity', tr('Непрозрачность'), 'OPACITY', { scale: 100, min: 0 }), write: (doc, tx, id, value) => {
     if (typeof value !== 'number' || !Number.isFinite(value)) return false;
@@ -323,6 +396,10 @@ function effectNumberField(index: number, key: 'radius' | 'spread' | 'offsetX' |
 }
 
 const FIELD_BY_NAME = new Map(FIXED_FIELDS.map((f) => [f.field, f]));
+for (const prop of ['fontWeight', 'italic'] as const) {
+  const field = fontStyleField(prop);
+  FIELD_BY_NAME.set(field.field, field);
+}
 
 /** Spec of a bindable field by its name, e.g. "width", "fills/0", "effects/1". */
 export function fieldSpec(field: string): FieldSpec | null {
@@ -708,7 +785,9 @@ export function unbindEditedFields(doc: Document, tx: Transaction, changed: Map<
       const expected = resolveVariable(doc, variable, id);
       if (expected === undefined) continue;
       const actual = spec.read(doc, id);
-      if (actual === undefined || !valueEquals(actual, expected)) next = next ? withoutField(next, field) : null;
+      if (actual === undefined || !valueEquals(actual, spec.project ? spec.project(expected) : expected)) {
+        next = next ? withoutField(next, field) : null;
+      }
     }
     if (next !== bound) {
       tx.set(id, 'boundVariables', next);

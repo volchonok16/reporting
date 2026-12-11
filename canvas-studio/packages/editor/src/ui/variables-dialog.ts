@@ -84,7 +84,10 @@ export class VariablesDialog {
   private readonly typeFilter: HTMLSelectElement;
   /** One "Show" filter: by usage or by kind of value (two separate selects were unreadable). */
   private readonly showFilter: HTMLSelectElement;
+  private readonly auditButton: HTMLButtonElement;
   private readonly addVariable: HTMLButtonElement;
+  private readonly collectionBar: HTMLElement;
+  private readonly collectionName: HTMLElement;
   private readonly empty: HTMLElement;
 
   private collection: NodeId | null = null;
@@ -127,22 +130,25 @@ export class VariablesDialog {
         this.focusTable();
       }
     });
-    this.addVariable = h('button', { class: 'text-button primary', type: 'button', onclick: () => this.openAddMenu() }, icon('plus', 14), h('span', {}, tr('Переменная')));
+    this.addVariable = h('button', { class: 'text-button primary', type: 'button', onclick: () => this.openAddMenu() }, icon('plus', 14), h('span', {}, tr('Добавить переменную')));
     const close = h('button', { class: 'icon-button', type: 'button', title: tr('Закрыть (Esc)'), onclick: () => this.close() }, icon('close'));
     const exportButton = h('button', { class: 'text-button', type: 'button', title: tr('Скачать переменные и стили в формате W3C Design Tokens (JSON)'), onclick: () => this.exportJson() }, h('span', {}, tr('Экспорт')));
     const codeButton = h('button', { class: 'text-button', type: 'button', title: tr('Переменные как код: CSS, SCSS, JS/TS, Tailwind, Swift, Kotlin, Android XML'), onclick: () => void import('./token-code-dialog.ts').then(({ openTokenCode }) => openTokenCode(this.editor, (m) => this.editor.toast(m))) }, h('span', {}, tr('Код')));
     const importButton: HTMLButtonElement = h('button', { class: 'text-button', type: 'button', title: tr('Загрузить токены (W3C Design Tokens JSON) с просмотром изменений'), onclick: () => void this.importJson(importButton) }, h('span', {}, tr('Импорт')));
+    this.auditButton = h('button', { class: 'text-button', type: 'button', title: tr('Проверить стили и переменные…'), onclick: () => {
+      if (editor.doc.readOnly || editor.doc.get(editor.doc.rootId, 'fileKind') !== 'DESIGN') return;
+      this.close();
+      void import('./resource-audit.ts').then(({ openResourceAudit }) => openResourceAudit(editor));
+    } }, tr('Проверить использования…'));
     const header = h(
       'header',
       { class: 'vars-header' },
       h('h2', {}, tr('Переменные')),
-      h('div', { class: 'vars-search-wrap' }, icon('search', 14), this.search),
-      h('div', { class: 'field select-wrap' }, this.typeFilter),
-      h('div', { class: 'field select-wrap' }, this.showFilter),
+      h('button', { class: 'link-button vars-help', type: 'button', onclick: () => window.dispatchEvent(new CustomEvent('cs-help', { detail: 'variables-theme' })) }, tr('Как это работает')),
       exportButton,
       importButton,
+      this.auditButton,
       codeButton,
-      this.addVariable,
       close,
     );
     this.collectionsEl = h('div', { class: 'vars-collections' });
@@ -152,8 +158,16 @@ export class VariablesDialog {
       { class: 'vars-side' },
       h('div', { class: 'vars-side-title' }, h('span', {}, tr('Коллекции')), h('button', { class: 'icon-button', type: 'button', title: tr('Новая коллекция'), onclick: () => this.createCollection() }, icon('plus'))),
       this.collectionsEl,
-      h('div', { class: 'vars-side-title' }, h('span', {}, tr('Группы'))),
       this.groupsEl,
+    );
+    this.collectionName = h('h3');
+    this.collectionBar = h('div', { class: 'vars-collection-bar' },
+      h('div', { class: 'vars-collection-heading' }, this.collectionName, this.addVariable),
+      h('div', { class: 'vars-filters' },
+        h('div', { class: 'vars-search-wrap' }, icon('search', 14), this.search),
+        h('div', { class: 'field select-wrap' }, this.typeFilter),
+        h('div', { class: 'field select-wrap' }, this.showFilter),
+      ),
     );
     this.headerRow = h('div', { class: 'vars-row vars-head', role: 'row' });
     this.spacer = h('div', { class: 'vars-spacer' });
@@ -164,7 +178,7 @@ export class VariablesDialog {
     this.scroller.addEventListener('keydown', (e) => this.onKey(e));
     this.details = h('aside', { class: 'vars-details' });
     this.bulk = h('div', { class: 'vars-bulk', hidden: true });
-    this.dialog = h('div', { class: 'vars-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Переменные') }, header, h('div', { class: 'vars-main' }, side, h('div', { class: 'vars-center' }, this.scroller, this.bulk), this.details));
+    this.dialog = h('div', { class: 'vars-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Переменные') }, header, h('div', { class: 'vars-main' }, side, h('div', { class: 'vars-center' }, this.collectionBar, this.scroller, this.bulk), this.details));
     this.overlay = h('div', { class: 'vars-overlay', hidden: true }, this.dialog);
     this.overlay.addEventListener('pointerdown', (e) => {
       if (e.target === this.overlay) this.close();
@@ -198,6 +212,7 @@ export class VariablesDialog {
   /** Opens the table, optionally at a variable or a collection. */
   open(variable?: NodeId, collection?: NodeId): void {
     const d = this.editor.doc;
+    this.auditButton.hidden = d.readOnly || d.get(d.rootId, 'fileKind') !== 'DESIGN';
     this.openState = true;
     this.overlay.hidden = false;
     if (collection && d.store.isAlive(collection)) {
@@ -215,7 +230,8 @@ export class VariablesDialog {
     if (!this.collection || !d.store.isAlive(this.collection)) this.collection = d.collections()[0] ?? null;
     this.refresh();
     if (this.active) this.scrollTo(this.active.variable);
-    this.focusTable();
+    if (this.collection) this.focusTable();
+    else this.empty.querySelector('button')?.focus({ preventScroll: true });
   }
 
   close(): void {
@@ -291,6 +307,9 @@ export class VariablesDialog {
     if (!this.collection || !d.store.isAlive(this.collection)) this.collection = d.collections()[0] ?? null;
     if (this.active && !isVariable(d, this.active.variable)) this.active = null;
     for (const v of [...this.selected]) if (!isVariable(d, v)) this.selected.delete(v);
+    this.collectionBar.hidden = !this.collection;
+    this.headerRow.hidden = !this.collection;
+    this.collectionName.textContent = this.collection ? d.get(this.collection, 'name') : '';
     this.renderCollections();
     this.renderGroups();
     this.rows = this.buildRows(this.visibleVariables());
@@ -349,7 +368,7 @@ export class VariablesDialog {
       this.collectionsEl.append(item);
     }
     if (d.collections().length === 0) this.collectionsEl.append(h('p', { class: 'hint small' }, tr('Коллекций пока нет.')));
-    this.collectionsEl.append(h('button', { class: 'link-button vars-example', type: 'button', title: tr('Коллекция «Тема» с режимами «Светлая» и «Тёмная»'), onclick: () => this.createThemeExample() }, tr('+ Пример: светлая и тёмная тема')));
+    else this.collectionsEl.append(h('button', { class: 'link-button vars-example', type: 'button', title: tr('Коллекция «Тема» с режимами «Светлая» и «Тёмная»'), onclick: () => this.createThemeExample() }, tr('+ Пример: светлая и тёмная тема')));
     if (d.styles().length > 0) {
       this.collectionsEl.append(
         h('button', { class: 'link-button vars-example', type: 'button', title: tr('Значения стилей станут переменными, стили и слои останутся связаны'), onclick: () => void import('./styles-to-variables-dialog.ts').then(({ openStylesToVariables }) => openStylesToVariables(this.editor, (m) => this.editor.toast(m), (c) => this.open(undefined, c))) }, tr('+ Из стилей…')),
@@ -374,6 +393,8 @@ export class VariablesDialog {
         counts.set(path, c);
       }
     }
+    if (counts.size === 0) return;
+    this.groupsEl.append(h('div', { class: 'vars-side-title' }, tr('Группы')));
     const all = h('div', { class: `vars-group${this.group === null ? ' active' : ''}` }, h('span', {}, tr('Все переменные')), h('span', { class: 'vars-count' }, String(own.length)));
     all.addEventListener('click', () => {
       this.group = null;
@@ -419,7 +440,7 @@ export class VariablesDialog {
       h(
         'div',
         { class: 'vars-cell vars-head-cell' },
-        ext ? h('span', { class: 'vars-ext-note', title: tr('Значения жирным — свои, остальные берутся из «{0}». Переменные и режимы добавляются там.', d.get(d.get(ext, 'extendsCollection')!, 'name')) }, tr('Расширяет «{0}»', d.get(d.get(ext, 'extendsCollection')!, 'name'))) : tr('Имя'),
+        ext ? h('span', { class: 'vars-ext-note', title: tr('Значения жирным — свои, остальные берутся из «{0}». Переменные и режимы добавляются там.', d.get(d.get(ext, 'extendsCollection')!, 'name')) }, tr('Расширяет «{0}»', d.get(d.get(ext, 'extendsCollection')!, 'name'))) : tr('Переменная'),
       ),
     );
     if (ext) {
@@ -439,7 +460,7 @@ export class VariablesDialog {
       cell.addEventListener('dblclick', () => this.inlineRename(label, m.name, (v) => this.editor.variables.renameMode(this.collection!, m.id, v)));
       this.headerRow.append(cell);
     });
-    const add = h('button', { class: 'icon-button', type: 'button', title: tr('Добавить режим (например, «Тёмная»)'), onclick: () => {
+    const add = h('button', { class: 'icon-button', type: 'button', title: tr('Добавить режим (например, «Тёмная»)'), 'aria-label': tr('Добавить режим'), onclick: () => {
       const id = this.editor.variables.addMode(this.collection!);
       this.refresh();
       const label = [...this.headerRow.querySelectorAll<HTMLElement>('.vars-mode-name')].pop();
@@ -469,15 +490,22 @@ export class VariablesDialog {
     this.addVariable.title = this.scope() ? tr('Переменные добавляются в родительскую коллекцию, расширение получит их само') : '';
     if (has) return;
     if (!this.collection) {
+      const colorCell = (color: string) => h('td', {}, h('span', { class: 'vars-example-swatch', style: { background: color }, 'aria-hidden': 'true' }), color);
       this.empty.append(
-        h('p', {}, tr('Переменных пока нет. Проще всего начать с примера: коллекция «Тема» с режимами «Светлая» и «Тёмная» и пятью цветами.')),
-        h(
-          'div',
-          { class: 'button-row' },
-          h('button', { class: 'text-button primary', type: 'button', onclick: () => this.createThemeExample() }, h('span', {}, tr('Создать пример: светлая и тёмная тема'))),
-          h('button', { class: 'text-button', type: 'button', onclick: () => this.createCollection() }, icon('plus', 14), h('span', {}, tr('Пустая коллекция'))),
+        h('h3', {}, tr('Сохраните значения, которые повторяются в макете')),
+        h('p', {}, tr('Переменная хранит цвет, число или текст. Привяжите её к слоям, чтобы обновлять их из одного места.')),
+        h('table', { class: 'vars-example-table', 'aria-label': tr('Пример коллекции «Тема»') },
+          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, tr('Коллекция «Тема»')), h('th', { scope: 'col' }, tr('Светлая')), h('th', { scope: 'col' }, tr('Тёмная')))),
+          h('tbody', {},
+            h('tr', {}, h('th', { scope: 'row' }, tr('Фон')), colorCell('#FFFFFF'), colorCell('#1F2330')),
+            h('tr', {}, h('th', { scope: 'row' }, tr('Текст')), colorCell('#1F2330'), colorCell('#FFFFFF')),
+          ),
         ),
-        h('button', { class: 'link-button', type: 'button', onclick: () => window.dispatchEvent(new CustomEvent('cs-help', { detail: 'variables-theme' })) }, tr('Как пользоваться переменными — пошагово')),
+        h('p', {}, tr('Строка — переменная. Столбец — режим, например светлая или тёмная тема.')),
+        h('div', { class: 'vars-empty-actions' },
+          h('button', { class: 'text-button primary', type: 'button', onclick: () => this.createThemeExample() }, tr('Создать пример темы')),
+          h('button', { class: 'text-button', type: 'button', onclick: () => this.createCollection() }, icon('plus', 14), tr('Новая коллекция')),
+        ),
       );
     } else if (this.scope() && d.children(baseCollection(d, this.collection)).length === 0) {
       this.empty.append(h('p', {}, tr('В родительской коллекции пока нет переменных. Добавьте их там, и расширение получит их само.')));
@@ -1081,7 +1109,10 @@ export class VariablesDialog {
   private createThemeExample(): void {
     this.collection = this.editor.variables.createThemeExample();
     this.group = null;
+    this.active = null;
+    this.selected.clear();
     this.refresh();
+    this.focusTable();
     this.editor.toast(tr('Готово. Теперь привяжите цвета слоёв к переменным (шестиугольник в поле цвета) и переключите режим у экрана. Подробнее в справке.'));
   }
 
@@ -1089,6 +1120,8 @@ export class VariablesDialog {
     const id = this.editor.variables.createCollection();
     this.collection = id;
     this.group = null;
+    this.active = null;
+    this.selected.clear();
     this.refresh();
     const el = [...this.collectionsEl.querySelectorAll<HTMLElement>('.vars-collection.active .vars-collection-name')][0];
     if (el) this.inlineRename(el, this.editor.doc.get(id, 'name'), (v) => this.editor.variables.renameCollection(id, v));
@@ -1214,10 +1247,8 @@ export class VariablesDialog {
     if (key === this.detailsFor && this.details.contains(document.activeElement)) return;
     this.detailsFor = key;
     clear(this.details);
-    if (!v || !isVariable(d, v)) {
-      this.details.append(h('p', { class: 'hint small' }, tr('Выберите переменную, чтобы увидеть подробности и где она используется.')));
-      return;
-    }
+    this.details.hidden = !v || !isVariable(d, v);
+    if (!v || this.details.hidden) return;
     const type = d.get(v, 'varType');
     const section = (title: string, ...children: (HTMLElement | null)[]) => h('section', { class: 'vars-detail-section' }, h('h3', {}, title), ...children);
     const nameInput = h('input', { class: 'field-input', type: 'text', value: d.get(v, 'name'), spellcheck: false, 'aria-label': tr('Имя') });
@@ -1302,9 +1333,26 @@ export class VariablesDialog {
       usedBox.append(item);
     }
     if (all.length > 100) usedBox.append(h('p', { class: 'hint small' }, tr('…и ещё {0}', all.length - 100)));
-    const layers = all.filter((u) => d.type(u.id) !== 'STYLE').map((u) => u.id);
-    const selectAll = layers.length > 1 ? h('button', { class: 'text-button', type: 'button', onclick: () => { this.close(); vars.selectUsers(layers); } }, tr('Выделить все слои ({0})', new Set(layers).size)) : null;
-    this.details.append(section(tr('Где используется ({0})', all.length), usedBox, selectAll));
+    const layers = new Set(all.filter((u) => d.pageOf(u.id)).map((u) => u.id));
+    const styles = new Set(all.filter((u) => d.type(u.id) === 'STYLE').map((u) => u.id));
+    if (styles.size) for (const page of d.pages()) d.store.walk(page, (id) => {
+      if (styles.has(d.get(id, 'fillStyleId') ?? '') || styles.has(d.get(id, 'strokeStyleId') ?? '') || styles.has(d.get(id, 'textStyleId') ?? '') || styles.has(d.get(id, 'effectStyleId') ?? '')) layers.add(id);
+    });
+    const byPage = new Map<NodeId, NodeId[]>();
+    for (const id of layers) {
+      const page = d.pageOf(id);
+      if (!page) continue;
+      const ids = byPage.get(page) ?? [];
+      ids.push(id);
+      byPage.set(page, ids);
+    }
+    const showOnCanvas = [...byPage].map(([page, ids]) => h('button', {
+      class: 'text-button', type: 'button', onclick: () => {
+        this.close();
+        vars.selectUsers(ids);
+      },
+    }, byPage.size > 1 ? tr('Показать на странице «{0}» ({1})', d.get(page, 'name'), ids.length) : tr('Показать на холсте ({0})', ids.length)));
+    this.details.append(section(tr('Где используется ({0})', all.length), usedBox, ...showOnCanvas));
 
     // Alias graph (FR-VAR-025).
     const chain = vars.dependsOn(v);

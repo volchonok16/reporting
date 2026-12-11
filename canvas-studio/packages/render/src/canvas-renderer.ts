@@ -3,11 +3,12 @@
 // (FR-CNV-005). A GPU backend (WebGL 2 / WebGPU) implements the same `Renderer`
 // interface later.
 
+import { extrusionOf, extrusionPaint } from './extrusion.ts';
 import { colorProfile, context2d } from './color-space.ts';
 import type { BlendMode, Color, Document, Effect, GlassEffect, GradientPaint, ImagePaint, MaskType, NodeId, NoiseEffect, Paint, PatternPaint, VectorPath, Warp } from '#core';
 import { glassPixels, luminanceMask, noiseTile, plusDarker, roughen, vectorMask } from './pixels.ts';
-import { capShape, cylinderShade, intersects, isVariableStroke, openEnds, sideStrokeRegion, warpGrid, warpMap, type Point, type Rect } from '#geometry';
-import { decorationLookOf, decorationPath, isSketched, lineOffset, nodePaths, sketchOf, pathTextGlyphs, textStyleOf, variableStrokeOf, vectorDrawing, type TextMeasurer } from '#layout';
+import { capShape, cylinderShade, intersects, isIdentityWarp, isVariableStroke, openEnds, sideStrokeRegion, warpGrid, warpMap, type Point, type Rect } from '#geometry';
+import { decorationLookOf, decorationPath, isSketched, lineOffset, nodePaths, sketchOf, pathTextGlyphs, textBlockTop, textStyleOf, variableStrokeOf, vectorDrawing, type TextMeasurer } from '#layout';
 import { applyFont } from './canvas-text.ts';
 import { dashOf, RECT_LIKE, rectRadii } from './stroke.ts';
 import { halvedFor, ImageCache } from './images.ts';
@@ -105,6 +106,8 @@ export class Canvas2DRenderer implements Renderer {
   readonly hiddenText = new Set<NodeId>();
   /** Layers lifted off the page while dragged: the page leaves them out, they are drawn apart (`renderLifted`). */
   lifted: ReadonlySet<NodeId> | null = null;
+  /** Temporary solid-fill preview, set only while drawing the editor surface. */
+  fillPreview: { id: NodeId; index: number; color: Color } | null = null;
   private skipLifted = false;
   /** Layers with a moving fill drawn since the canvas last looked (it redraws them). */
   readonly animated = new Set<NodeId>();
@@ -138,6 +141,8 @@ export class Canvas2DRenderer implements Renderer {
    */
   outlines: { hidden: boolean; bounds: boolean } | null = null;
   private dpr = 1;
+  private maskSurfaces: OffscreenCanvasRenderingContext2D[] = [];
+  private maskSurfaceProfile = colorProfile();
   /** The outlines' colour: dark on a light page, light on a dark one. */
   private outlineColor: Color = { r: 0.25, g: 0.25, b: 0.25, a: 1 };
 
@@ -248,7 +253,7 @@ export class Canvas2DRenderer implements Renderer {
     const h = d.get(id, 'height');
     ctx.save();
     const pl = place(ctx, scene, id, w, h);
-    ctx.globalAlpha *= pl.opacity;
+    if (this.opaqueWarp !== id) ctx.globalAlpha *= pl.opacity;
     const blend = BLEND[d.get(id, 'blendMode')];
     if (blend) ctx.globalCompositeOperation = blend;
     this.applyLayerBlur(ctx, d, id);
@@ -261,6 +266,10 @@ export class Canvas2DRenderer implements Renderer {
       return;
     }
 
+    const storedFills = d.get(id, 'fills');
+    const preview = this.fillPreview;
+    const fills = preview?.id === id ? storedFills.map((paint, index) =>
+      index === preview.index && paint.type === 'SOLID' ? { ...paint, color: preview.color } : paint) : storedFills;
     switch (type) {
       case 'SECTION':
       case 'FRAME':
@@ -273,7 +282,7 @@ export class Canvas2DRenderer implements Renderer {
         if (sticky) this.stickyCurl(ctx, w, h);
         this.drawShadows(ctx, d, id, path);
         this.drawBackgroundBlur(ctx, d, id, path);
-        this.fillPath(ctx, d.get(id, 'fills'), path, w, h, d);
+        this.fillPath(ctx, fills, path, w, h, d);
         if (sticky) this.stickyPaper(ctx, path, w, h);
         this.drawInnerEffects(ctx, d, id, path, w, h);
         if (type !== 'RECTANGLE') {
@@ -291,7 +300,7 @@ export class Canvas2DRenderer implements Renderer {
         if (!d.get(id, 'arc')) path.ellipse(w / 2, h / 2, Math.max(0, w / 2), Math.max(0, h / 2), 0, 0, Math.PI * 2);
         this.drawShadows(ctx, d, id, path);
         this.drawBackgroundBlur(ctx, d, id, path);
-        this.fillPath(ctx, d.get(id, 'fills'), path, w, h, d);
+        this.fillPath(ctx, fills, path, w, h, d);
         this.drawInnerEffects(ctx, d, id, path, w, h);
         this.strokePath(ctx, d, id, path);
         break;
@@ -306,7 +315,7 @@ export class Canvas2DRenderer implements Renderer {
           this.drawShadows(ctx, d, id, drawing.fill.length ? fillPath : strokeP);
           if (drawing.fill.length) {
             this.drawBackgroundBlur(ctx, d, id, fillPath);
-            this.fillPath(ctx, d.get(id, 'fills'), fillPath, w, h, d, drawing.evenOdd ? 'evenodd' : 'nonzero');
+            this.fillPath(ctx, fills, fillPath, w, h, d, drawing.evenOdd ? 'evenodd' : 'nonzero');
             this.drawInnerEffects(ctx, d, id, fillPath, w, h);
           }
           // Regions with paints of their own (a several-colour icon in one vector).
@@ -325,7 +334,7 @@ export class Canvas2DRenderer implements Renderer {
         this.drawShadows(ctx, d, id, path);
         if (closed) {
           this.drawBackgroundBlur(ctx, d, id, path);
-          this.fillPath(ctx, d.get(id, 'fills'), path, w, h, d, rule);
+          this.fillPath(ctx, fills, path, w, h, d, rule);
           this.drawInnerEffects(ctx, d, id, path, w, h);
         }
         // Open contours have no inside: their stroke is centred, like a line.
@@ -340,7 +349,7 @@ export class Canvas2DRenderer implements Renderer {
         const path = pathOf(nodePaths(d, id));
         this.drawShadows(ctx, d, id, path);
         this.drawBackgroundBlur(ctx, d, id, path);
-        this.fillPath(ctx, d.get(id, 'fills'), path, w, h, d);
+        this.fillPath(ctx, fills, path, w, h, d);
         this.drawInnerEffects(ctx, d, id, path, w, h);
         this.strokePath(ctx, d, id, path);
         break;
@@ -713,27 +722,53 @@ export class Canvas2DRenderer implements Renderer {
       const masked: NodeId[] = [];
       while (i + 1 < children.length && !d.get(children[i + 1]!, 'isMask')) masked.push(children[++i]!);
       if (masked.length === 0) continue;
-      const layer = new OffscreenCanvas(ctx.canvas.width, ctx.canvas.height);
-      const lctx = context2d(layer);
+      const lctx = this.takeMaskSurface(ctx.canvas.width, ctx.canvas.height);
       if (!lctx) continue;
-      lctx.setTransform(ctx.getTransform());
-      for (const m of masked) this.drawNode(lctx, scene, m);
-      lctx.globalCompositeOperation = 'destination-in';
-      const type: MaskType = d.get(child, 'maskType');
-      if (type === 'ALPHA') this.drawNode(lctx, scene, child, true);
-      else {
-        // The mask's picture is in device pixels: laid on without the layer's transform.
-        const picture = this.maskPicture(ctx, scene, child, type);
-        lctx.save();
-        lctx.setTransform(1, 0, 0, 1, 0, 0);
-        lctx.drawImage(picture, 0, 0);
-        lctx.restore();
+      try {
+        lctx.setTransform(ctx.getTransform());
+        for (const m of masked) this.drawNode(lctx, scene, m);
+        lctx.globalCompositeOperation = 'destination-in';
+        const type: MaskType = d.get(child, 'maskType');
+        if (type === 'ALPHA') this.drawNode(lctx, scene, child, true);
+        else {
+          // The mask's picture is in device pixels: laid on without the layer's transform.
+          const picture = this.maskPicture(ctx, scene, child, type);
+          lctx.save();
+          lctx.setTransform(1, 0, 0, 1, 0, 0);
+          lctx.drawImage(picture, 0, 0);
+          lctx.restore();
+        }
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(lctx.canvas, 0, 0);
+        ctx.restore();
+      } finally {
+        // Nested masks hold their own surfaces until compositing finishes.
+        this.keepMaskSurface(lctx);
       }
-      ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(layer, 0, 0);
-      ctx.restore();
     }
+  }
+
+  private takeMaskSurface(width: number, height: number): OffscreenCanvasRenderingContext2D | null {
+    if (this.maskSurfaceProfile !== colorProfile()) {
+      this.maskSurfaceProfile = colorProfile();
+      this.maskSurfaces = [];
+    }
+    const index = this.maskSurfaces.findIndex(({ canvas }) => canvas.width === width && canvas.height === height);
+    if (index < 0) return context2d(new OffscreenCanvas(width, height));
+    const [ctx] = this.maskSurfaces.splice(index, 1);
+    if (typeof ctx!.reset === 'function') ctx!.reset();
+    else ctx!.canvas.width = width;
+    return ctx!;
+  }
+
+  private keepMaskSurface(ctx: OffscreenCanvasRenderingContext2D): void {
+    const pixels = (item: OffscreenCanvasRenderingContext2D) => item.canvas.width * item.canvas.height;
+    const budget = 8 * 1024 * 1024;
+    if (pixels(ctx) > budget) return;
+    let used = this.maskSurfaces.reduce((sum, item) => sum + pixels(item), pixels(ctx));
+    while (this.maskSurfaces.length >= 4 || used > budget) used -= pixels(this.maskSurfaces.shift()!);
+    this.maskSurfaces.push(ctx);
   }
 
   /** Image fill modes: cover (FILL), contain (FIT), stretch, and tiling at a scale. */
@@ -948,10 +983,10 @@ export class Canvas2DRenderer implements Renderer {
     ctx.save();
     ctx.globalAlpha = 1;
     // As a note in Miro: a soft shadow under the bottom edge, deeper at the corners (lifted paper).
-    ctx.shadowColor = `rgba(0, 0, 0, ${0.36 * alpha})`;
-    ctx.shadowBlur = 22 * k;
+    ctx.shadowColor = `rgba(0, 0, 0, ${0.24 * alpha})`;
+    ctx.shadowBlur = 17 * k;
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 14 * k;
+    ctx.shadowOffsetY = 9 * k;
     ctx.fillStyle = '#000';
     const curl = new Path2D();
     curl.moveTo(w * 0.03, h * 0.6);
@@ -1200,6 +1235,7 @@ export class Canvas2DRenderer implements Renderer {
 
   /** The layer drawn by drawWarped right now (drawn flat into its picture). */
   private warpNow: NodeId | null = null;
+  private opaqueWarp: NodeId | null = null;
 
   /**
    * A warped layer (mockups): it is drawn flat into a picture of its own, with a
@@ -1209,7 +1245,7 @@ export class Canvas2DRenderer implements Renderer {
   private drawWarped(ctx: Ctx2D, scene: SceneGraph, id: NodeId): boolean {
     const d = scene.doc;
     const warp = d.get(id, 'warp');
-    if (!warp || this.warpNow === id || typeof OffscreenCanvas === 'undefined') return false;
+    if (!warp || isIdentityWarp(warp) || this.warpNow === id || typeof OffscreenCanvas === 'undefined') return false;
     const w = d.get(id, 'width');
     const h = d.get(id, 'height');
     if (w <= 0 || h <= 0) return false;
@@ -1231,16 +1267,12 @@ export class Canvas2DRenderer implements Renderer {
     if (cached.draft) this.drafted.add(id);
     ctx.save();
     place(ctx, scene, id, d.get(id, 'width'), d.get(id, 'height'));
-    // The layer's opacity is in the picture already; its blend mode mixes the picture with what is below.
+    // The blend mode mixes the whole picture with what is below. A solid uses one opacity for all its faces.
     const blend = BLEND[d.get(id, 'blendMode')];
     if (blend) ctx.globalCompositeOperation = blend;
-    if (cached.picture) {
-      const { picture, box } = cached;
-      ctx.drawImage(picture, box.x, box.y, box.width, box.height);
-    } else {
-      // Too big for one picture (zoomed far in): the mesh straight onto the canvas.
-      drawMesh(ctx, cached.texture, cached.mesh, 0.6 / scale);
-    }
+    const { picture, box, volume } = cached;
+    if (volume) ctx.globalAlpha *= scene.placement(id).opacity;
+    ctx.drawImage(picture, box.x, box.y, box.width, box.height);
     ctx.restore();
     return true;
   }
@@ -1251,33 +1283,36 @@ export class Canvas2DRenderer implements Renderer {
   readonly drafted = new Set<NodeId>();
 
   /** Warped pictures by layer: made for one version of the layer and zoom. */
-  private readonly warpCache = new Map<string, { version: number; scale: number; draft: boolean; texture: OffscreenCanvas; mesh: WarpMesh; picture: OffscreenCanvas | null; box: Rect }>();
+  private readonly warpCache = new Map<string, { version: number; scale: number; draft: boolean; picture: OffscreenCanvas; box: Rect; volume: boolean }>();
 
   /**
-   * The layer drawn flat into a texture (with a margin for strokes and shadows), the mesh
-   * that lays it on, and — when not too big — the warped result at `scale`, in layer units `box`.
+   * Draws the layer into a texture with room for its effects, then warps it into an
+   * isolated picture bounded by the raster budget. The box is in layer units.
    */
-  private warpPicture(scene: SceneGraph, id: NodeId, warp: Warp, w: number, h: number, scale: number): { texture: OffscreenCanvas; mesh: WarpMesh; picture: OffscreenCanvas | null; box: Rect } | null {
+  private warpPicture(scene: SceneGraph, id: NodeId, warp: Warp, w: number, h: number, scale: number): { picture: OffscreenCanvas; box: Rect; volume: boolean } | null {
     const d = scene.doc;
+    const volume = extrusionOf(d, id, warp);
     const margin = scene.paintMargins(id);
     const fullW = w + margin.left + margin.right;
     const fullH = h + margin.top + margin.bottom;
     // Stretching enlarges parts of the picture: a little more detail than the screen shows, within limits.
-    const S = Math.min(scale * (this.draft ? 0.75 : 1.5), WARP_SIDE / fullW, WARP_SIDE / fullH, Math.sqrt(WARP_AREA / (fullW * fullH)));
+    const S = Math.min(scale * (this.draft ? 1 : 1.5), WARP_SIDE / fullW, WARP_SIDE / fullH, Math.sqrt(WARP_AREA / (fullW * fullH)));
     const texture = new OffscreenCanvas(Math.max(1, Math.ceil(fullW * S)), Math.max(1, Math.ceil(fullH * S)));
     const tctx = context2d(texture);
     if (!tctx) return null;
     // The layer's own space: undo the place drawNode puts it at.
     tctx.setTransform(S, 0, 0, S, margin.left * S, margin.top * S);
     unplace(tctx, scene, id);
-    const previous = { zoom: this.zoom, culling: this.culling };
+    const previous = { zoom: this.zoom, culling: this.culling, warp: this.warpNow, opaque: this.opaqueWarp };
     this.zoom = S;
     this.culling = false;
     this.warpNow = id;
+    this.opaqueWarp = volume ? id : null;
     try {
       this.drawNode(tctx, scene, id, true);
     } finally {
-      this.warpNow = null;
+      this.warpNow = previous.warp;
+      this.opaqueWarp = previous.opaque;
       this.zoom = previous.zoom;
       this.culling = previous.culling;
     }
@@ -1292,7 +1327,7 @@ export class Canvas2DRenderer implements Renderer {
       tctx.fillStyle = g;
       tctx.fillRect(-margin.left, -margin.top, fullW, fullH);
     }
-    const map = warpMap(warp);
+    const map = volume?.map ?? warpMap(warp);
     const grid = warpGrid(warp);
     // During a gesture half as many triangles: each is a clip and a copy.
     const cols = this.draft ? Math.max(2, Math.ceil(grid.cols / 2)) : grid.cols;
@@ -1314,23 +1349,49 @@ export class Canvas2DRenderer implements Renderer {
       }
     }
     const mesh: WarpMesh = { src, dst, cols, rows };
-    // The result's box in layer units, a pixel of room for the edges.
-    const finite = dst.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
-    const k = this.draft ? scale * 0.5 : scale;
-    const pad = 2 / k;
-    const minX = Math.min(...finite.map((p) => p.x)) - pad;
-    const minY = Math.min(...finite.map((p) => p.y)) - pad;
-    const pw = Math.ceil((Math.max(...finite.map((p) => p.x)) + pad - minX) * k);
-    const ph = Math.ceil((Math.max(...finite.map((p) => p.y)) + pad - minY) * k);
-    if (!finite.length || !(pw > 0 && ph > 0) || pw > WARP_SIDE || ph > WARP_SIDE || pw * ph > WARP_AREA) {
-      return { texture, mesh, picture: null, box: { x: 0, y: 0, width: 0, height: 0 } };
+    // Keep the warped picture isolated even at high zoom, when applying opacity
+    // or blending per triangle would leave visible joins.
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const { x, y } of [...dst, ...(volume?.walls.flatMap((wall) => wall.points) ?? [])]) {
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
     }
+    const width = right - left;
+    const height = bottom - top;
+    if (!Number.isFinite(width + height) || width <= 0 || height <= 0) return null;
+    // Reserve four pixels for the outline and two for rounding the canvas size.
+    const side = WARP_SIDE - 6;
+    const area = WARP_AREA - 12 * WARP_SIDE;
+    const k = Math.min(this.draft ? scale * 0.75 : scale, side / width, side / height, Math.sqrt(area / (width * height)));
+    const minX = left - 2 / k;
+    const minY = top - 2 / k;
+    const pw = Math.ceil(width * k + 4);
+    const ph = Math.ceil(height * k + 4);
     const picture = new OffscreenCanvas(pw, ph);
     const pctx = context2d(picture);
-    if (!pctx) return { texture, mesh, picture: null, box: { x: 0, y: 0, width: 0, height: 0 } };
+    if (!pctx) return null;
     pctx.setTransform(k, 0, 0, k, -minX * k, -minY * k);
-    drawMesh(pctx, texture, mesh, 0.6 / k);
-    return { texture, mesh, picture, box: { x: minX, y: minY, width: pw / k, height: ph / k } };
+    // Adjacent triangles contribute complementary antialias coverage. Add the
+    // premultiplied samples in this isolated picture so shared edges keep
+    // their full coverage even when the source itself is translucent.
+    pctx.globalCompositeOperation = 'lighter';
+    if (!volume || volume.capVisible) drawMesh(pctx, texture, mesh);
+    if (volume?.walls.length) {
+      const { color: { r, g, b, a }, opacity } = extrusionPaint(d, id, warp);
+      pctx.globalCompositeOperation = 'destination-over';
+      pctx.globalAlpha = opacity;
+      for (const { points, shade } of volume.walls) {
+        pctx.fillStyle = cssColor({ r: r * shade, g: g * shade, b: b * shade, a });
+        pctx.beginPath();
+        pctx.moveTo(points[0]!.x, points[0]!.y);
+        for (const point of points.slice(1)) pctx.lineTo(point.x, point.y);
+        pctx.closePath();
+        pctx.fill();
+      }
+    }
+    return { picture, box: { x: minX, y: minY, width: pw / k, height: ph / k }, volume: volume !== null };
   }
 
   /** The scene being drawn (patterns and glass need it where only the document is passed). */
@@ -1670,9 +1731,8 @@ export class Canvas2DRenderer implements Renderer {
     const autoWidth = d.get(id, 'textAutoResize') === 'WIDTH_AND_HEIGHT';
     const { layout } = this.measurer.measure(style, autoWidth ? null : w);
     const align = d.get(id, 'textAlignH');
-    const valign = d.get(id, 'textAlignV');
     const nodeFills = d.get(id, 'fills');
-    const top = valign === 'CENTER' ? (h - layout.height) / 2 : valign === 'BOTTOM' ? h - layout.height : 0;
+    const top = textBlockTop(d.get(id, 'textAlignV'), h, layout.height);
     // Too small to read: each line is a bar of the text's colour (as Figma does when zoomed out).
     if (this.lod && style.fontSize * this.zoom < 4) {
       const paint = nodeFills.find((f) => f.visible);
@@ -1781,8 +1841,7 @@ interface WarpMesh {
   rows: number;
 }
 
-/** The texture laid on through the mesh; neighbouring triangles overlap by `grow`, or their anti-aliased edges show as thin seams. */
-function drawMesh(ctx: Ctx2D, texture: OffscreenCanvas, mesh: WarpMesh, grow: number): void {
+function drawMesh(ctx: Ctx2D, texture: OffscreenCanvas, mesh: WarpMesh): void {
   const { src, dst, cols, rows } = mesh;
   const at = (i: number, j: number) => j * (cols + 1) + i;
   for (let j = 0; j < rows; j++) {
@@ -1791,17 +1850,17 @@ function drawMesh(ctx: Ctx2D, texture: OffscreenCanvas, mesh: WarpMesh, grow: nu
       const b = at(i + 1, j);
       const c = at(i + 1, j + 1);
       const e = at(i, j + 1);
-      drawTriangle(ctx, texture, src[a]!, src[b]!, src[c]!, dst[a]!, dst[b]!, dst[c]!, grow);
-      drawTriangle(ctx, texture, src[a]!, src[c]!, src[e]!, dst[a]!, dst[c]!, dst[e]!, grow);
+      drawTriangle(ctx, texture, src[a]!, src[b]!, src[c]!, dst[a]!, dst[b]!, dst[c]!);
+      drawTriangle(ctx, texture, src[a]!, src[c]!, src[e]!, dst[a]!, dst[c]!, dst[e]!);
     }
   }
 }
 
 /**
  * One triangle of a warp mesh: the part of `image` under s0 s1 s2 drawn onto d0 d1 d2
- * (an affine map), clipped to the destination grown by `grow` against seams.
+ * (an affine map), clipped to the destination.
  */
-function drawTriangle(ctx: Ctx2D, image: OffscreenCanvas, s0: Point, s1: Point, s2: Point, d0: Point, d1: Point, d2: Point, grow: number): void {
+function drawTriangle(ctx: Ctx2D, image: OffscreenCanvas, s0: Point, s1: Point, s2: Point, d0: Point, d1: Point, d2: Point): void {
   const sx1 = s1.x - s0.x;
   const sy1 = s1.y - s0.y;
   const sx2 = s2.x - s0.x;
@@ -1812,36 +1871,22 @@ function drawTriangle(ctx: Ctx2D, image: OffscreenCanvas, s0: Point, s1: Point, 
   const dy1 = d1.y - d0.y;
   const dx2 = d2.x - d0.x;
   const dy2 = d2.y - d0.y;
-  // Folded over itself (a corner dragged across): nothing sensible to draw.
-  if (!Number.isFinite(dx1 + dy1 + dx2 + dy2)) return;
+  const area = dx1 * dy2 - dx2 * dy1;
+  if (!Number.isFinite(area) || Math.abs(area) < 1e-12) return;
   const a = (dx1 * sy2 - dx2 * sy1) / det;
   const b = (dy1 * sy2 - dy2 * sy1) / det;
   const c = (dx2 * sx1 - dx1 * sx2) / det;
   const d = (dy2 * sx1 - dy1 * sx2) / det;
   const e = d0.x - a * s0.x - c * s0.y;
   const f = d0.y - b * s0.x - d * s0.y;
-  const cx = (d0.x + d1.x + d2.x) / 3;
-  const cy = (d0.y + d1.y + d2.y) / 3;
-  const out = (p: Point): Point => {
-    const len = Math.hypot(p.x - cx, p.y - cy) || 1;
-    return { x: p.x + ((p.x - cx) / len) * grow, y: p.y + ((p.y - cy) / len) * grow };
-  };
-  const p0 = out(d0);
-  const p1 = out(d1);
-  const p2 = out(d2);
   ctx.save();
   ctx.beginPath();
-  ctx.moveTo(p0.x, p0.y);
-  ctx.lineTo(p1.x, p1.y);
-  ctx.lineTo(p2.x, p2.y);
+  ctx.moveTo(d0.x, d0.y);
+  ctx.lineTo(d1.x, d1.y);
+  ctx.lineTo(d2.x, d2.y);
   ctx.closePath();
   ctx.clip();
   ctx.transform(a, b, c, d, e, f);
-  // Only the source triangle's neighbourhood is copied, not the whole picture.
-  const x0 = Math.max(0, Math.floor(Math.min(s0.x, s1.x, s2.x)) - 2);
-  const y0 = Math.max(0, Math.floor(Math.min(s0.y, s1.y, s2.y)) - 2);
-  const x1 = Math.min(image.width, Math.ceil(Math.max(s0.x, s1.x, s2.x)) + 2);
-  const y1 = Math.min(image.height, Math.ceil(Math.max(s0.y, s1.y, s2.y)) + 2);
-  if (x1 > x0 && y1 > y0) ctx.drawImage(image, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+  ctx.drawImage(image, 0, 0);
   ctx.restore();
 }

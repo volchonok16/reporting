@@ -82,10 +82,17 @@ test('precision: grid tracks, measurements, equal spacing, side strokes, caps', 
   const outside = sideStrokeRegion(100, 50, [0, 0, 0, 0], [4, 4, 4, 4], 'OUTSIDE');
   assert.equal(outside.length, 4);
   assert.deepEqual(pathsBounds(outside), { x: -4, y: -4, width: 108, height: 58 });
-  // Rounded corners: still the outer and inner contours.
-  const round = sideStrokeRegion(100, 50, [8, 8, 8, 8], [0, 0, 2, 0], 'INSIDE');
+  // Four painted sides still form an outer and inner contour.
+  const round = sideStrokeRegion(100, 50, [8, 8, 8, 8], [2, 2, 2, 2], 'INSIDE');
   assert.equal(round.length, 2);
-  assert.deepEqual(pathsBounds([round[1]!]), { x: 0, y: 0, width: 100, height: 48 });
+  assert.deepEqual(pathsBounds([round[1]!]), { x: 2, y: 2, width: 96, height: 46 });
+  for (const [align, x] of [['INSIDE', 0], ['CENTER', -2.5], ['OUTSIDE', -5]] as const) {
+    const accent = sideStrokeRegion(352, 81, [10, 10, 10, 10], [0, 0, 0, 5], align);
+    assert.equal(accent.length, 1);
+    assert.deepEqual(pathsBounds(accent), { x, y: 0, width: 10 - x, height: 81 });
+  }
+  const opposite = sideStrokeRegion(100, 50, [8, 8, 8, 8], [0, 6, 0, 2], 'INSIDE');
+  assert.equal(opposite.length, 2, 'separate bands do not trace the top and bottom edges');
   // Caps point along the line.
   const arrow = capShape('ARROW', { x: 100, y: 0 }, 0, 2)!;
   assert.ok(arrow.filled && pathsBounds(arrow.paths)!.x < 100);

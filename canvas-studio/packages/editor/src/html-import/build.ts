@@ -4,8 +4,8 @@
 // images, SVG drawings. One edit: a single "Undo" removes the whole import.
 
 import { safeLink, tr } from '#core';
-import type { BlendMode, Color, Effect, GridTrack, NodeId, Paint, Sizing, TextRunStyle, Transaction } from '#core';
-import type { Point } from '#geometry';
+import { rememberFaces } from '../font-library.ts';
+import type { BlendMode, Color, Effect, EmbeddedFont, GridTrack, NodeId, Paint, Sizing, TextRunStyle, Transaction } from '#core';
 import type { Editor } from '../editor.ts';
 import { buildSvgInto } from '../svg-import.ts';
 import { bindSlideColors, createSlide, isSlides, slideIds, slideSize } from '../slides.ts';
@@ -114,6 +114,25 @@ export interface H2DImage {
   bytes: Uint8Array;
 }
 
+export interface H2DFont extends Omit<EmbeddedFont, 'hash'> {
+  bytes: Uint8Array;
+  mime: string;
+}
+
+export function embedHtmlFonts(editor: Editor, tx: Transaction, frames: readonly HtmlFrameImport[]): void {
+  const fonts = frames.flatMap((frame) => frame.fonts ?? []);
+  if (!fonts.length) return;
+  rememberFaces(fonts);
+  const { doc } = editor;
+  const key = (font: Omit<EmbeddedFont, 'hash'>) => JSON.stringify([font.family.toLowerCase(), font.weight, font.italic, font.weightRange ?? '', font.unicodeRange ?? '']);
+  const list = new Map(doc.get(doc.rootId, 'embeddedFonts').map((font) => [key(font), font]));
+  for (const { bytes, mime, ...font } of fonts) {
+    const hash = tx.addBlob(bytes, mime);
+    list.set(key(font), { ...font, hash });
+  }
+  tx.set(doc.rootId, 'embeddedFonts', [...list.values()]);
+}
+
 const clamp01 = (v: unknown) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0;
@@ -125,9 +144,6 @@ const num = (v: unknown, d = 0) => {
 const color = (c: H2DPaint['color'] | undefined): Color => ({ r: clamp01(c?.r), g: clamp01(c?.g), b: clamp01(c?.b), a: c?.a === undefined ? 1 : clamp01(c.a) });
 
 const BLENDS = new Set(['MULTIPLY', 'SCREEN', 'OVERLAY', 'DARKEN', 'LIGHTEN', 'COLOR_DODGE', 'COLOR_BURN', 'HARD_LIGHT', 'SOFT_LIGHT', 'DIFFERENCE', 'EXCLUSION', 'HUE', 'SATURATION', 'COLOR', 'LUMINOSITY']);
-/** CSS generic families are not font names: the editor's own font stands in for them. */
-const GENERIC = new Set(['serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-sans-serif', 'ui-serif', 'ui-monospace', '-apple-system', 'blinkmacsystemfont', 'emoji', 'math']);
-
 function mimeOf(bytes: Uint8Array): string {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg';
@@ -201,11 +217,7 @@ export class HtmlImportBuilder {
   }
 
   private family(fams: string[] | undefined): string {
-    for (const f of fams ?? []) {
-      const name = f.replace(/^["']|["']$/g, '').trim();
-      if (name && !GENERIC.has(name.toLowerCase())) return name;
-    }
-    return 'Inter';
+    return fams?.[0]?.trim().replace(/^["']|["']$/g, '').trim() || 'sans-serif';
   }
 
   /** Position (and rotation) inside the parent; auto layout children are placed by the layout. */
@@ -494,8 +506,8 @@ export class HtmlImportBuilder {
  * (so nothing is covered) and selects it. Returns the new top frame.
  */
 /**
- * What a frame's layers are made of — kinds, names, texts, fills, visibility, nesting — but not
- * their sizes, which layout works out again: unchanged, the frame still matches its page.
+ * A fingerprint of the current tree for deciding whether its stored HTML or
+ * a pending edit still describes the visible layout.
  */
 export function layoutSignature(doc: Editor['doc'], id: NodeId): string {
   let h = 2166136261;
@@ -506,10 +518,12 @@ export function layoutSignature(doc: Editor['doc'], id: NodeId): string {
   doc.store.walk(id, (n) => {
     add(doc.type(n));
     add(String(doc.children(n).length));
-    if (n !== id) add(String(doc.get(n, 'name')));
-    if (doc.type(n) === 'TEXT') add(String(doc.get(n, 'characters')));
-    add(JSON.stringify(doc.get(n, 'fills')));
-    add(String(doc.get(n, 'visible')));
+    const props = doc.store.record(n)?.props ?? {};
+    for (const [key, value] of Object.entries(props).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+      if (key === 'aiSource' || key === 'slide') continue;
+      add(key);
+      add(JSON.stringify(value) ?? '');
+    }
   });
   return (h >>> 0).toString(36);
 }
@@ -528,59 +542,118 @@ function unwrap(tree: H2DNode): H2DNode {
   return only && only.t === 'FRAME' && Math.abs(num(only.w) - num(tree.w)) < 1 ? { ...only, x: tree.x, y: tree.y } : tree;
 }
 
-export function buildHtmlImport(editor: Editor, tree: H2DNode, images: H2DImage[], name: string, replace?: NodeId, source?: string): { id: NodeId; count: number } {
-  if (replace && editor.doc.store.isAlive(replace)) return editor.isSlide(replace) ? buildHtmlSlideReplace(editor, tree, images, replace, source) : buildHtmlReplace(editor, tree, images, replace, source);
-  if (isSlides(editor.doc)) return buildHtmlSlide(editor, tree, images, name, source);
-  const page = editor.pageId;
-  const bounds = editor.scene.contentBounds();
-  const at: Point = bounds ? { x: Math.round(bounds.x + bounds.width + 120), y: Math.round(bounds.y) } : { x: 0, y: 0 };
-  let id = '';
+export function buildHtmlImport(editor: Editor, tree: H2DNode, images: H2DImage[], name: string, replace?: NodeId, source?: string, fonts?: H2DFont[]): { id: NodeId; count: number } {
+  if (replace && editor.doc.store.isAlive(replace)) return replaceHtmlFrames(editor, [{ tree, images, name, source, fonts, target: replace }]);
+  return buildHtmlFrames(editor, [{ tree, images, name, source, fonts }]);
+}
+
+export interface HtmlFrameImport {
+  tree: H2DNode;
+  fonts?: H2DFont[];
+  images: H2DImage[];
+  name: string;
+  source?: string;
+}
+
+export function buildHtmlFrames(editor: Editor, frames: HtmlFrameImport[], nextTo?: NodeId): { id: NodeId; count: number } {
+  const doc = editor.doc;
+  const page = (nextTo && doc.pageOf(nextTo)) || editor.pageId;
+  const slides = isSlides(doc);
+  let after = slides ? editor.currentSlide?.() ?? editor.slideStage?.current() ?? slideIds(doc, page).at(-1) ?? null : null;
+  const originalSlide = nextTo && editor.isSlide(nextTo) ? nextTo : undefined;
+  if (originalSlide) after = originalSlide;
+  else if (nextTo && slides) after = doc.store.ancestors(nextTo).find((id) => editor.isSlide(id)) ?? after;
+  const beside = !slides && nextTo && doc.store.isAlive(nextTo);
+  const bounds = slides ? null : beside ? editor.scene.bounds(nextTo) : editor.scene.contentBounds();
+  const occupied = beside ? doc.children(page).filter((id) => doc.get(id, 'visible')).map((id) => editor.scene.bounds(id)) : [];
+  let x = bounds ? Math.round(bounds.x + bounds.width + 120) : 0;
+  const y = bounds ? Math.round(bounds.y) : 0;
+  const ids: NodeId[] = [];
   let count = 0;
   editor.commit(
     tr('Импорт HTML'),
     (tx) => {
-      const b = new HtmlImportBuilder(editor, tx, images);
-      const root = b.build({ ...tree, t: 'FRAME', x: at.x, y: at.y, rt: undefined, name: name || tree.name || 'HTML' }, page);
-      id = root ?? '';
-      count = b.count;
-      if (root && source) keepSource(editor, tx, root, source);
+      embedHtmlFonts(editor, tx, frames);
+      for (const { tree, images, name, source } of frames) {
+        if (slides) {
+          const slide = createSlide(doc, tx, page, 'blank', after);
+          tx.set(slide, 'name', name || tree.name || 'HTML');
+          if (originalSlide) tx.set(slide, 'slide', doc.get(originalSlide, 'slide'));
+          const result = fillSlide(editor, tx, slide, tree, images, name || tree.name || 'HTML', source);
+          if (result.id) ids.push(result.id);
+          count += result.count;
+          after = slide;
+        } else {
+          const b = new HtmlImportBuilder(editor, tx, images);
+          const width = num(tree.w, 1);
+          const height = num(tree.h, 1);
+          for (const other of occupied.filter((box) => box.y < y + height && box.y + box.height > y).sort((a, b) => a.x - b.x)) {
+            if (other.x < x + width + 24 && other.x + other.width + 24 > x) x = Math.ceil(other.x + other.width + 24);
+          }
+          const root = b.build({ ...tree, t: 'FRAME', x, y, rt: undefined, name: name || tree.name || 'HTML' }, page);
+          if (root) {
+            ids.push(root);
+            if (source) keepSource(editor, tx, root, source);
+            x += doc.get(root, 'width') + 120;
+          }
+          count += b.count;
+        }
+      }
     },
-    () => (id ? [id] : []),
+    () => slides ? ids.slice(0, 1) : ids,
   );
-  return { id, count };
+  return { id: ids[0] ?? '', count };
 }
 
 /**
  * A layout changed by a description (FEAT-172): the new page takes the old layer's place — the
  * same parent, position in it, spot and name — and the old layer goes. One step to undo.
  */
-function buildHtmlReplace(editor: Editor, tree: H2DNode, images: H2DImage[], old: NodeId, source?: string): { id: NodeId; count: number } {
+export interface PlainTextEdit {
+  id: NodeId;
+  before: string;
+  after: string;
+}
+
+export function replaceHtmlFrames(editor: Editor, frames: (HtmlFrameImport & { target: NodeId })[], textEdits: readonly PlainTextEdit[] = []): { id: NodeId; count: number } {
   const doc = editor.doc;
-  const parent = doc.parent(old)!;
-  const inLayout = doc.type(parent) !== 'PAGE' && doc.get(parent, 'layoutMode') !== 'NONE';
-  let id = '';
+  const ids: NodeId[] = [];
   let count = 0;
-  editor.commit(
-    tr('Изменить по описанию'),
-    (tx) => {
-      const b = new HtmlImportBuilder(editor, tx, images);
-      const made = b.build({ ...unwrap(tree), t: 'FRAME', x: doc.get(old, 'x'), y: doc.get(old, 'y'), rt: undefined, abs: undefined, name: String(doc.get(old, 'name')) }, parent, inLayout);
-      count = b.count;
-      if (!made) return;
-      tx.move(made, parent, { before: old });
-      tx.delete(old);
-      keepSource(editor, tx, made, source);
-      // In a presentation the new layout follows the theme too (its slide: the top-level frame above it).
-      if (isSlides(doc)) {
-        let slide: NodeId = made;
-        while (doc.type(doc.parent(slide)!) !== 'PAGE') slide = doc.parent(slide)!;
-        bindSlideColors(doc, tx, [slide]);
+  editor.commit(tr('Изменить по описанию'), (tx) => {
+    embedHtmlFonts(editor, tx, frames);
+    for (const edit of textEdits) {
+      if (!doc.store.isAlive(edit.id) || doc.get(edit.id, 'characters') !== edit.before || doc.get(edit.id, 'textRuns').length) {
+        throw new Error(tr('Исходный макет изменился. Запустите правку ещё раз.'));
       }
-      id = made;
-    },
-    () => (id ? [id] : []),
-  );
-  return { id, count };
+      tx.set(edit.id, 'characters', edit.after);
+      count++;
+    }
+    for (const { tree, images, source, target } of frames) {
+      if (!doc.store.isAlive(target) || doc.pageOf(target) !== editor.pageId) throw new Error(tr('Исходный макет больше не доступен.'));
+      if (editor.isSlide(target)) {
+        for (const child of [...doc.children(target)]) tx.delete(child);
+        const result = fillSlide(editor, tx, target, tree, images, doc.get(target, 'name'), source);
+        if (result.id) ids.push(result.id);
+        count += result.count;
+        continue;
+      }
+      const parent = doc.parent(target)!;
+      const inLayout = doc.type(parent) !== 'PAGE' && doc.get(parent, 'layoutMode') !== 'NONE';
+      const builder = new HtmlImportBuilder(editor, tx, images);
+      const made = builder.build({ ...unwrap(tree), t: 'FRAME', x: doc.get(target, 'x'), y: doc.get(target, 'y'), rt: undefined, abs: undefined, name: doc.get(target, 'name') }, parent, inLayout);
+      if (!made) continue;
+      tx.move(made, parent, { before: target });
+      tx.delete(target);
+      keepSource(editor, tx, made, source);
+      if (isSlides(doc)) {
+        const slide = doc.store.ancestors(made).find((id) => editor.isSlide(id));
+        if (slide) bindSlideColors(doc, tx, [slide]);
+      }
+      ids.push(made);
+      count += builder.count;
+    }
+  }, () => ids.length ? ids : editor.selection);
+  return { id: ids[0] ?? '', count };
 }
 
 /**
@@ -600,49 +673,6 @@ function slideBlock(tree: H2DNode, aspect: number): H2DNode | null {
   };
   walk(tree);
   return best?.n ?? null;
-}
-
-/**
- * An HTML page in a presentation (FEAT-169): a new slide of the presentation's format after
- * the one on show, the page (or its block drawn as a slide — «#slide» 1280 × 720) fitted in
- * it. The sheet keeps the format's size: an imported page never makes a slide of its own size.
- */
-function buildHtmlSlide(editor: Editor, tree: H2DNode, images: H2DImage[], name: string, source?: string): { id: NodeId; count: number } {
-  const doc = editor.doc;
-  const page = editor.pageId;
-  const after = editor.slideStage?.current() ?? slideIds(doc, page).at(-1) ?? null;
-  let id = '';
-  let count = 0;
-  editor.commit(
-    tr('Импорт HTML'),
-    (tx) => {
-      const slide = createSlide(doc, tx, page, 'blank', after);
-      tx.set(slide, 'name', name || tree.name || 'HTML');
-      ({ id, count } = fillSlide(editor, tx, slide, tree, images, name || tree.name || 'HTML', source));
-    },
-    () => (id ? [id] : []),
-  );
-  return { id, count };
-}
-
-/**
- * A slide changed by a description: its layers give way to the new page's, the slide itself
- * stays — its place among the slides, notes, format and theme. Any slide, made by the model
- * or by hand. One step to undo.
- */
-function buildHtmlSlideReplace(editor: Editor, tree: H2DNode, images: H2DImage[], slide: NodeId, source?: string): { id: NodeId; count: number } {
-  const doc = editor.doc;
-  let id = '';
-  let count = 0;
-  editor.commit(
-    tr('Изменить по описанию'),
-    (tx) => {
-      for (const child of [...doc.children(slide)]) tx.delete(child);
-      ({ id, count } = fillSlide(editor, tx, slide, tree, images, String(doc.get(slide, 'name')), source));
-    },
-    () => (id ? [id] : []),
-  );
-  return { id, count };
 }
 
 /**
@@ -687,8 +717,8 @@ function fillSlide(editor: Editor, tx: Transaction, slide: NodeId, tree: H2DNode
     scaleNode(doc, tx, made, k);
     tx.update(made, { x: r2(dx), y: r2(dy) });
   }
-  // Its colours become the theme's: «Тема/…» and the theme restyle it as they do the layouts.
-  bindSlideColors(doc, tx, [slide]);
+  // File imports retain their authored palette; generated slides can adopt the presentation theme.
+  bindSlideColors(doc, tx, [slide], undefined, { preserveColors: source === undefined });
   // The model's page stays on the slide, to change it in words again without loss.
   keepSource(editor, tx, slide, source);
   return { id, count };

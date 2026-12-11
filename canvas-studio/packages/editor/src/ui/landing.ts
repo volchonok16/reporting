@@ -10,26 +10,26 @@ import { h, icon, sparkles } from './dom.ts';
 export type LandingChoice = 'register' | 'login' | 'try' | 'local' | 'files' | 'new' | 'tryBoard' | 'newBoard' | 'tryDiagram' | 'newDiagram' | 'trySlides' | 'newSlides';
 
 const FEATURES: [string, string][] = [
-  ['Вместе и в реальном времени', 'Курсоры соавторов, наблюдение за участником, комментарии с @упоминаниями и письмами, история версий.'],
-  ['Прототипы', 'Связи между экранами, переходы и умная анимация, оверлеи, прокрутка, переменные и условия.'],
+  ['Вместе и в реальном времени', 'Совместная правка, комментарии с упоминаниями, история версий и согласование фреймов.'],
+  ['Прототипы', 'Связывайте экраны, настраивайте переходы и условия. Делитесь ссылками на прототипы и проводите юзабилити-тесты.'],
   ['Компоненты и библиотеки', 'Варианты и свойства. Опубликуйте компоненты, и их можно ставить в любых файлах команды с обновлением в один клик.'],
   ['Код для разработчиков', 'Вкладка «Код»: размеры и отступы, CSS, SwiftUI и Jetpack Compose, переменные дизайна как CSS.'],
-  ['Работает без интернета', 'Правки сохраняются в браузере и уходят на сервер, когда связь вернётся.'],
-  ['Импорт и экспорт', 'Файлы Figma (.fig) и PowerPoint (.pptx), HTML-страница → слои, экспорт в PowerPoint, PNG, SVG и векторный PDF.'],
+  ['Работает без интернета', 'Открытые ранее облачные файлы доступны офлайн. Правки отправятся на сервер после восстановления связи. Для macOS есть отдельное приложение.'],
+  ['Импорт и экспорт', 'Открывайте файлы Figma, FigJam и PowerPoint, превращайте HTML-страницы в слои. Экспортируйте в PowerPoint, PNG, SVG или векторный PDF.'],
 ];
 
 /** Presentations (FEAT-157…159): what they are for, plainly. */
 const SLIDES_POINTS: [string, string][] = [
-  ['Темы и раскладки', 'Девять тем и девять раскладок слайда. Цвета и шрифты темы меняют все слайды сразу, а внутри слайда работает всё, что в макете: компоненты, адаптивная раскладка, эффекты.'],
+  ['Темы и раскладки', 'Меняйте цвета и шрифты всей презентации через тему. Используйте готовые раскладки, компоненты и таблицы.'],
   ['Показ и окно докладчика', 'На весь экран с любого слайда, с переходами. Во втором окне — следующий слайд, заметки и таймер.'],
-  ['Импорт PowerPoint', 'Откройте .pptx, и слайды, темы, тексты, таблицы, картинки и значки Office перенесутся редактируемыми слоями.'],
+  ['Импорт PowerPoint', 'Импортируйте и экспортируйте PPTX. Поддерживаются редактируемые тексты, таблицы, изображения и заметки докладчика.'],
   ['Любой формат', '16 : 9 и 4 : 3, квадрат, 4 : 5 для ленты, 9 : 16 для сторис, A4. Экспорт в PowerPoint и векторный PDF.'],
 ];
 
 /** The board (FEAT-083): what it is for, plainly. */
 const BOARD_POINTS: [string, string][] = [
-  ['Стикеры', 'Восемь цветов, шрифт сам подстраивается под текст, под каждым — имя автора. Tab ставит следующий стикер: идеи можно записывать подряд, не трогая мышь.'],
-  ['Фигуры и стрелки', 'Двенадцать фигур и связи, которые держатся за объекты и идут за ними. Кнопка «+» у фигуры ставит следующий шаг сразу со стрелкой.'],
+  ['Стикеры', 'Записывайте идеи на стикерах, группируйте их и запускайте голосование. Tab создаёт следующий стикер.'],
+  ['Фигуры и стрелки', 'Соединяйте фигуры стрелками, которые следуют за ними. Кнопка «+» добавляет следующий шаг со связью.'],
   ['Маркер и штампы', 'Обведите главное, подчеркните выделителем, отметьте 👍 и +1, и сразу видно, с чем команда согласна.'],
   ['Рядом с макетами', 'Доска лежит в тех же проектах и открывается тем же людям. Стикеры и схемы копируются в макет и обратно, есть комментарии и история версий.'],
 ];
@@ -37,9 +37,9 @@ const BOARD_POINTS: [string, string][] = [
 /** Diagrams from text (FEAT-090): what they are for, plainly. */
 const DIAGRAM_POINTS: [string, string][] = [
   ['Пишете текст, и схема строится сама', 'Ветки — отступами, шаги — стрелками между ними. Блоки встают по местам сами, а подсказки под текстом говорят, что поправить в строке.'],
-  ['23 типа на все случаи', 'Майнд-карты, блок-схемы, BPMN, диаграмма Ганта, таймлайн, канбан, потоки, тепловые карты и другие. У каждого — пример и статья в справке.'],
+  ['Виды схем', 'Майнд-карты, блок-схемы, BPMN, диаграмма Ганта, таймлайн, канбан, потоки, тепловые карты и другие. У каждого — пример и статья в справке.'],
   ['От схемы к тексту — одним щелчком', 'Правый щелчок по блоку выделяет его строку. Блоки карт и блок-схем можно подвинуть вручную, и при правке они останутся на местах.'],
-  ['Экспорт и в макет', 'PNG, SVG, PDF на листе A4 или сам текст. Скопируйте схему в макет, и она станет слоями, которые можно доработать.'],
+  ['Экспорт и в макет', 'PNG, SVG, PDF по размеру схемы или сам текст. Скопируйте схему в макет, и она станет слоями, которые можно доработать.'],
 ];
 
 /** The kinds, short, for the row of chips. */
@@ -49,7 +49,7 @@ const AI_POINTS: [string, string][] = [
   ['Данные из файлов', 'Прикрепите таблицу Excel, CSV или документ Word, и в макете будут ваши цены, имена и цифры.'],
   ['Сразу слои', 'Не картинка: фреймы, тексты и иконки на адаптивной раскладке. Дальше с ним работают как с любым макетом.'],
 ];
-const DIAGRAM_KINDS = ['Майнд-карта', 'Блок-схема', 'BPMN', 'Последовательность', 'Путь пользователя', 'Гант', 'Таймлайн', 'Роллаут', 'Канбан', 'Потоки', 'Тепловая карта', 'Водопад', 'Плитки', 'и ещё 10'];
+const DIAGRAM_KINDS = ['Майнд-карта', 'Блок-схема', 'BPMN', 'Последовательность', 'Путь пользователя', 'Гант', 'Таймлайн', 'Роллаут', 'Канбан', 'Потоки', 'Тепловая карта', 'Водопад', 'Плитки'];
 
 /** What comes over from a Figma file: said plainly, nothing promised that does not. */
 const FROM_FIGMA = [
@@ -69,11 +69,35 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
     const signedIn = !!options.signedIn;
     const filesButton = (cls: string) => h('button', { class: cls, type: 'button', onclick: go('files') }, tr('Мои файлы'));
     const logo = h('img', { src: '/apps/web/icons/logo.svg', alt: '', width: 28, height: 28 });
+    const links: [string, string][] = [
+      ['features', 'Обзор возможностей'],
+      ['ai', 'Макет по тексту'],
+      ['diagrams', 'Схемы'],
+      ['slides', 'Презентации'],
+      ['board', 'Доски'],
+      ['dev', 'Для разработчиков'],
+      ['figma', 'Импорт из Figma'],
+      ['deployment', 'В контуре организации'],
+      ['download', 'Скачать'],
+    ];
+    const capabilities = h('details', { class: 'lp-dropdown' });
+    const menu = h('details', { class: 'lp-menu' });
+    const closeMenus = () => { capabilities.open = false; menu.open = false; };
+    const jump = (id: string, title: string) => h('a', { href: `#${id}`, onclick: closeMenus }, tr(title));
+    capabilities.append(
+      h('summary', {}, tr('Возможности')),
+      h('div', { class: 'lp-dropdown-links' }, ...links.slice(0, 6).map(([id, title]) => jump(id, title))),
+    );
+    menu.append(
+      h('summary', { 'aria-label': tr('Меню') }, icon('menu', 18)),
+      h('div', { class: 'lp-menu-panel' }, ...links.map(([id, title]) => jump(id, title))),
+    );
     const header = h(
       'header',
       { class: 'lp-header' },
       h('a', { class: 'lp-brand', href: '/' }, logo, h('span', {}, tr('Симметрика'))),
-      h('nav', { class: 'lp-nav' }, h('a', { href: '#features' }, tr('Возможности')), h('a', { href: '#ai' }, tr('Макет по тексту')), h('a', { href: '#slides' }, tr('Презентации')), h('a', { href: '#board' }, tr('Доска')), h('a', { href: '#diagrams' }, tr('Схемы')), h('a', { href: '#figma' }, tr('Переезд из Figma')), h('a', { href: '#dev' }, tr('Для разработчиков'))),
+      h('nav', { class: 'lp-nav', 'aria-label': tr('Навигация') }, capabilities, ...links.slice(6).map(([id, title]) => jump(id, title))),
+      menu,
       h('div', { class: 'lp-actions' }, ...(signedIn ? [filesButton('lp-cta')] : [h('button', { class: 'lp-link', type: 'button', onclick: go('login') }, tr('Войти')), h('button', { class: 'lp-cta', type: 'button', onclick: go('register') }, tr('Начать бесплатно'))])),
     );
     const hero = h(
@@ -82,9 +106,8 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
       h(
         'div',
         { class: 'lp-hero-text' },
-        h('a', { class: 'lp-badge', href: '#ai' }, h('b', {}, tr('Новое')), h('span', {}, tr('Макет по описанию: нейросеть сверстает экран')), h('span', { 'aria-hidden': 'true' }, '→')),
         h('h1', {}, tr('Общее место для идей, схем и макетов')),
-        h('p', {}, tr('Макеты и прототипы, презентации, доски для обсуждений и схемы по тексту для всей команды. Работает в браузере, без установки.')),
+        h('p', {}, tr('Четыре типа файлов в общих проектах: макеты и прототипы, презентации, доски и схемы по тексту. Работайте вместе в браузере или в приложении для macOS.')),
         h(
           'div',
           { class: 'lp-hero-buttons' },
@@ -96,7 +119,7 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
       h(
         'div',
         { class: 'lp-shot' },
-        h('div', { class: 'lp-window' }, h('div', { class: 'lp-dots' }, h('i'), h('i'), h('i')), h('img', { src: '/apps/web/landing/editor.webp', alt: tr('Редактор Симметрики: экраны мобильного приложения'), loading: 'eager' })),
+        h('div', { class: 'lp-window' }, h('div', { class: 'lp-dots' }, h('i'), h('i'), h('i')), h('img', { src: '/apps/web/landing/editor.webp', width: 3200, height: 2000, alt: tr('Редактор Симметрики: экраны мобильного приложения'), loading: 'eager' })),
         h('div', { class: 'lp-cursor one' }, h('span', {}, 'Аня')),
         h('div', { class: 'lp-cursor two' }, h('span', {}, 'Максим')),
         h('div', { class: 'lp-bubble' }, h('b', {}, 'Аня'), h('span', {}, tr('@Максим, кнопку сделаем крупнее?'))),
@@ -147,7 +170,7 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
         'div',
         { class: 'lp-board-cta' },
         signedIn ? h('button', { class: 'lp-cta big', type: 'button', onclick: go('new') }, tr('Новый файл')) : h('button', { class: 'lp-cta big', type: 'button', onclick: go('register') }, tr('Начать бесплатно')),
-        h('span', { class: 'lp-board-note' }, tr('Нужен аккаунт: макет создаёт нейросеть на сервере. До 20 макетов в сутки.')),
+        h('span', { class: 'lp-board-note' }, tr('Для встроенного ИИ нужен аккаунт. В редакторе можно подключить собственного провайдера.')),
       ),
     );
     // Presentations: slides made with the whole editor, shown from the browser.
@@ -164,7 +187,7 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
       h(
         'div',
         { class: 'lp-board-shot' },
-        h('div', { class: 'lp-window flat' }, h('div', { class: 'lp-dots' }, h('i'), h('i'), h('i')), h('img', { src: '/apps/web/landing/slides.webp', alt: tr('Презентация в Симметрике: лента слайдов слева, слайд в центре'), loading: 'lazy' })),
+        h('div', { class: 'lp-window flat' }, h('div', { class: 'lp-dots' }, h('i'), h('i'), h('i')), h('img', { src: '/apps/web/landing/slides.webp', width: 3200, height: 2000, alt: tr('Презентация в Симметрике: лента слайдов слева, слайд в центре'), loading: 'lazy' })),
       ),
       h('div', { class: 'lp-board-grid' }, ...SLIDES_POINTS.map(([title, text]) => h('article', {}, h('h3', {}, tr(title)), h('p', {}, tr(text))))),
       h(
@@ -190,7 +213,7 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
       h(
         'div',
         { class: 'lp-board-shot' },
-        h('div', { class: 'lp-window flat' }, h('div', { class: 'lp-dots' }, h('i'), h('i'), h('i')), h('img', { src: '/apps/web/landing/board.webp', alt: tr('Доска Симметрики: ретро на стикерах и блок-схема'), loading: 'lazy' })),
+        h('div', { class: 'lp-window flat' }, h('div', { class: 'lp-dots' }, h('i'), h('i'), h('i')), h('img', { src: '/apps/web/landing/board.webp', width: 3088, height: 1272, alt: tr('Доска Симметрики: ретро на стикерах и блок-схема'), loading: 'lazy' })),
         h('div', { class: 'lp-cursor three' }, h('span', {}, 'Лена')),
         h('div', { class: 'lp-cursor four' }, h('span', {}, 'Олег')),
       ),
@@ -219,7 +242,7 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
       h(
         'div',
         { class: 'lp-board-shot' },
-        h('div', { class: 'lp-window flat' }, h('div', { class: 'lp-dots' }, h('i'), h('i'), h('i')), h('img', { src: '/apps/web/landing/diagram.webp', alt: tr('Схема в Симметрике: текст слева, майнд-карта по нему в центре'), loading: 'lazy' })),
+        h('div', { class: 'lp-window flat' }, h('div', { class: 'lp-dots' }, h('i'), h('i'), h('i')), h('img', { src: '/apps/web/landing/diagram.webp', width: 3088, height: 1408, alt: tr('Схема в Симметрике: текст слева, майнд-карта по нему в центре'), loading: 'lazy' })),
       ),
       h('div', { class: 'lp-board-grid' }, ...DIAGRAM_POINTS.map(([title, text]) => h('article', {}, h('h3', {}, tr(title)), h('p', {}, tr(text))))),
       h(
@@ -245,7 +268,7 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
     const figma = h(
       'section',
       { class: 'lp-figma', id: 'figma' },
-      h('div', { class: 'lp-figma-text' }, h('h2', {}, tr('Переезд из Figma — с вашими файлами')), h('p', {}, tr('Не нужно перерисовывать макеты: откройте свои файлы Figma, и работа продолжится с того же места.'))),
+      h('div', { class: 'lp-figma-text' }, h('h2', {}, tr('Импорт файлов Figma и FigJam')), h('p', {}, tr('Импортируйте макеты .fig и доски .jam. После импорта редактор покажет отчёт о переносе.'))),
       h('ol', { class: 'lp-steps' }, ...steps.map(([title, text], i) => h('li', {}, h('span', { class: 'lp-step-n' }, String(i + 1)), h('div', {}, h('h3', {}, title), h('p', {}, text))))),
       h('div', { class: 'lp-figma-list' }, h('h3', {}, tr('Что переносится')), h('ul', {}, ...FROM_FIGMA.map((t) => h('li', {}, tr(t))))),
     );
@@ -308,6 +331,11 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
         ),
       ),
     );
+    const deployment = deploymentSection();
+    const download = h('section', { class: 'lp-features', id: 'download', 'aria-labelledby': 'download-title' },
+      h('h2', { id: 'download-title' }, tr('Скачать')),
+      h('div', { class: 'lp-card' }, h('p', {}, tr('Файл для macOS будет доступен позже.'))),
+    );
     const final = h('section', { class: 'lp-final' }, h('h2', {}, tr('Начните первый файл за минуту')), signedIn ? h('button', { class: 'lp-cta big', type: 'button', onclick: go('new') }, tr('Новый файл')) : h('button', { class: 'lp-cta big', type: 'button', onclick: go('register') }, tr('Начать бесплатно')));
     const legal = h(
       'nav',
@@ -316,8 +344,133 @@ export function showLanding(root: HTMLElement, options: { localFiles?: boolean; 
       h('a', { href: legalUrl('privacy') }, tr('Политика конфиденциальности')),
     );
     const footer = h('footer', { class: 'lp-footer' }, h('span', {}, `© 2026 ${tr('Симметрика')}`), legal, signedIn ? null : h('button', { class: 'lp-link', type: 'button', onclick: go('login') }, tr('Войти')), h('small', { class: 'lp-trademark' }, tr('Figma — товарный знак Figma, Inc. Симметрика не связана с Figma, Inc. и упоминает её только как программу, файлы которой можно открыть.')));
-    const page = h('div', { class: 'lp' }, header, h('main', {}, hero, ai, slides, board, diagrams, figma, features, focus, final), footer);
+    const page = h('div', { class: 'lp' }, header, h('main', {}, hero, ai, slides, board, diagrams, figma, features, focus, deployment, download, final), footer);
+    page.addEventListener('click', (event) => {
+      if (!capabilities.contains(event.target as Node)) capabilities.open = false;
+    });
+    page.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !capabilities.open) return;
+      capabilities.open = false;
+      capabilities.querySelector('summary')?.focus();
+      event.stopPropagation();
+    });
     root.querySelector('.boot')?.remove();
     root.append(page);
   });
+}
+
+function deploymentSection(): HTMLElement {
+  const field = (label: string, input: HTMLInputElement | HTMLTextAreaElement, hint?: string) => {
+    const message = h('span', { class: 'lp-deploy-field-error', id: `deployment-${input.name}-error`, hidden: true });
+    const detail = hint ? h('span', { class: 'lp-deploy-field-hint', id: `deployment-${input.name}-hint` }, tr(hint)) : null;
+    input.setAttribute('aria-describedby', [detail?.id, message.id].filter(Boolean).join(' '));
+    const problem = (text = '') => {
+      message.textContent = text;
+      message.hidden = !text;
+      if (text) input.setAttribute('aria-invalid', 'true');
+      else input.removeAttribute('aria-invalid');
+    };
+    input.addEventListener('input', () => problem());
+    return {
+      input, problem,
+      element: h('label', { class: 'lp-deploy-field' }, h('span', { class: 'lp-deploy-label' }, tr(label)), input, detail, message),
+    };
+  };
+  const email = field('Рабочая почта', h('input', { type: 'email', name: 'email', autocomplete: 'email', maxlength: 254,
+    placeholder: 'name@company.ru', required: true }));
+  const inn = field('ИНН организации или ИП', h('input', { type: 'text', name: 'inn', inputmode: 'numeric', pattern: '[0-9]{10}|[0-9]{12}',
+    maxlength: 12, placeholder: tr('10 или 12 цифр'), required: true }));
+  const contact = field('Контактные данные', h('textarea', { name: 'contact', rows: 3, maxlength: 600,
+    placeholder: tr('Например, Анна Иванова, руководитель ИТ'), required: true }),
+    'Укажите имя и должность. Телефон можно добавить, если вам удобнее созвониться.');
+  const submit = h('button', { class: 'lp-deploy-submit', type: 'submit' }, tr('Отправить запрос'), icon('arrowRight', 16));
+  const error = h('p', { class: 'lp-deploy-error', role: 'alert', hidden: true });
+  const sent = h('div', { class: 'lp-deploy-success', tabindex: -1, hidden: true },
+    h('span', { class: 'lp-deploy-success-icon', 'aria-hidden': 'true' }, icon('check', 24)),
+    h('h3', {}, tr('Запрос отправлен')),
+    h('p', {}, tr('Ответим на указанную почту и обсудим требования к развёртыванию.')),
+  );
+  const form = h('form', { class: 'lp-deploy-form', 'aria-labelledby': 'deployment-form-title', novalidate: true },
+    h('div', { class: 'lp-deploy-form-heading' },
+      h('h3', { id: 'deployment-form-title' }, tr('Запросить установку')),
+      h('p', {}, tr('Оставьте контакты, чтобы мы могли обсудить ваш проект.')),
+    ),
+    h('div', { class: 'lp-deploy-fields' }, email.element, inn.element, contact.element),
+    error,
+    h('div', { class: 'lp-deploy-form-footer' }, submit,
+      h('p', { class: 'lp-deploy-privacy' }, tr('Используем данные только для ответа на запрос.'), ' ',
+        h('a', { href: legalUrl('privacy'), target: '_blank', rel: 'noopener' }, tr('Политика конфиденциальности'))),
+    ),
+  );
+  let sending = false;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (sending) return;
+    error.hidden = true;
+    const problems = [
+      [email, !email.input.validity.valid ? tr('Проверьте email') : ''],
+      [inn, !/^(?:[0-9]{10}|[0-9]{12})$/.test(inn.input.value.trim()) ? tr('ИНН должен состоять из 10 или 12 цифр.') : ''],
+      [contact, !contact.input.value.trim() ? tr('Укажите контактные данные (до 600 символов).') : ''],
+    ] as const;
+    for (const [entry, message] of problems) entry.problem(message);
+    const first = problems.find(([, message]) => message);
+    if (first) {
+      first[0].input.focus();
+      return;
+    }
+    sending = true;
+    submit.disabled = true;
+    form.setAttribute('aria-busy', 'true');
+    submit.firstChild!.textContent = tr('Отправляем…');
+    try {
+      const response = await fetch('/api/deployment-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CS': '1' },
+        body: JSON.stringify({ email: email.input.value, contact: contact.input.value, inn: inn.input.value }),
+      });
+      if (response.ok) {
+        form.hidden = true;
+        sent.hidden = false;
+        sent.focus({ preventScroll: true });
+        return;
+      }
+      const result = await response.json().catch(() => null);
+      const invalid = result?.error === 'bad_email' ? email : result?.error === 'bad_inn' ? inn : result?.error === 'bad_contact' ? contact : null;
+      if (invalid && typeof result.message === 'string') {
+        invalid.problem(tr(result.message));
+        invalid.input.focus();
+        return;
+      }
+      showError(typeof result?.message === 'string' ? result.message : undefined);
+    } catch {
+      showError();
+    } finally {
+      sending = false;
+      form.removeAttribute('aria-busy');
+      submit.disabled = false;
+      submit.firstChild!.textContent = tr('Отправить запрос');
+    }
+  });
+
+  function showError(message = 'Не получилось отправить запрос. Проверьте соединение и попробуйте ещё раз.'): void {
+    error.textContent = tr(message);
+    error.hidden = false;
+  }
+
+  const points = [
+    ['lock', 'Инфраструктура и доступ', 'Согласуем, где разместить сервер и как сотрудники будут подключаться.'],
+    ['sliders', 'Эксплуатация и обновления', 'Обсудим резервное копирование, план обновлений и поддержку.'],
+  ] as const;
+  return h('section', { class: 'lp-deployment', id: 'deployment', 'aria-labelledby': 'deployment-title' },
+    h('div', { class: 'lp-deploy-inner' },
+      h('div', { class: 'lp-deploy-copy' },
+        h('h2', { id: 'deployment-title' }, tr('Симметрика в контуре организации')),
+        h('p', { class: 'lp-deploy-lead' }, tr('По запросу развернём Симметрику на вашей инфраструктуре. Условия установки согласуем с вашей ИТ-командой.')),
+        h('ul', { class: 'lp-deploy-points' }, ...points.map(([symbol, title, description]) =>
+          h('li', {}, h('span', { class: 'lp-deploy-point-icon', 'aria-hidden': 'true' }, icon(symbol, 19)),
+            h('div', {}, h('h3', {}, tr(title)), h('p', {}, tr(description)))))),
+      ),
+      h('div', { class: 'lp-deploy-card' }, form, sent),
+    ),
+  );
 }

@@ -12,8 +12,8 @@ import { solid, tr } from '#core';
 import { suggestNames } from './auto-name.ts';
 import type { ScreenTemplate } from './templates.ts';
 import type { ImageInput } from './images.ts';
-import { canContain, Document, isFrameLike, type ChangeSet, type ChangeSource, type ComponentPropType, type Gesture, type NodeId, type NodeProps, type NodeType, type BooleanOp, type Color, type Position, type TextRunStyle, type Transaction, type VectorPath, type VectorNetwork, type StyleType, type LayoutGrid, type Paint, type Effect, type CustomBrush, SHAPE_TYPES, TEXT_STYLE_KEYS, colorToHex } from '#core';
-import { apply, booleanAll, containsRect, intersects, booleanRegions, deleteVertices, flattenPaths, invert, mapNetwork, mapPaths, networkBounds, networkFromPaths, simplifyNetwork, multiply, nodeTransform, pathsBounds, shapePaths, transformPaths, unionAll, type Measurement, type Point, type Rect, type Region, type SpacingMatch } from '#geometry';
+import { canContain, ChangeSet, Document, isFrameLike, type ChangeSource, type ComponentPropType, type Gesture, type NodeId, type NodeProps, type NodeType, type BooleanOp, type Color, type Position, type TextRunStyle, type Transaction, type VectorPath, type VectorNetwork, type StyleType, type LayoutGrid, type Paint, type Effect, type CustomBrush, SHAPE_TYPES, TEXT_STYLE_KEYS, colorToHex } from '#core';
+import { apply, booleanAll, containsRect, intersects, booleanRegions, deleteVertices, flattenPaths, invert, mapNetwork, mapPaths, mirrorWarp, networkBounds, networkFromPaths, simplifyNetwork, multiply, nodeTransform, pathsBounds, shapePaths, transformPaths, unionAll, type Measurement, type Point, type Rect, type Region, type SpacingMatch } from '#geometry';
 import { applyRunStyle, editListLevels, editRuns, LayoutEngine, listLevelOf, MAX_LIST_LEVEL, layoutRootFor, MIXED_RUN, nodePaths, regionOf, vectorDrawing, type GridGeometry, normalizeRuns, rangeValue, resizeWithConstraints, runStyleAt, scaleChildren, textValue, type ResolvedStyle, type RunKey, type TextMeasurer } from '#layout';
 import {
   bindingSpec,
@@ -76,7 +76,35 @@ export interface ToastAction {
 export const SECTION_PADDING = 40;
 export const SECTION_TITLE_SPACE = 24;
 
-export type ToolId = 'select' | 'annotate' | 'frame' | 'section' | 'slice' | 'rectangle' | 'ellipse' | 'polygon' | 'star' | 'line' | 'arrow' | 'pen' | 'pencil' | 'scale' | 'text' | 'hand' | 'eyedropper' | 'comment' | BoardTool;
+/** Names the editor invents («Прямоугольник 1», «Rectangle 1»): a copy takes the next number. A name a person wrote does not match. */
+const NUMBERED_LAYERS: readonly { type: NodeType | 'ARROW'; prefixes: readonly string[] }[] = [
+  { type: 'FRAME', prefixes: ['Frame', 'Фрейм'] },
+  { type: 'SECTION', prefixes: ['Section', 'Секция'] },
+  { type: 'COMPONENT', prefixes: ['Component', 'Компонент'] },
+  { type: 'GROUP', prefixes: ['Group', 'Группа'] },
+  { type: 'RECTANGLE', prefixes: ['Rectangle', 'Прямоугольник'] },
+  { type: 'ELLIPSE', prefixes: ['Ellipse', 'Эллипс'] },
+  { type: 'POLYGON', prefixes: ['Polygon', 'Многоугольник'] },
+  { type: 'STAR', prefixes: ['Star', 'Звезда'] },
+  { type: 'VECTOR', prefixes: ['Vector', 'Вектор'] },
+  { type: 'LINE', prefixes: ['Line', 'Линия'] },
+  { type: 'ARROW', prefixes: ['Arrow', 'Стрелка'] },
+  { type: 'TEXT', prefixes: ['Text', 'Текст'] },
+  { type: 'SLICE', prefixes: ['Slice', 'Нарезка'] },
+];
+
+function numberedLayerKind(name: string): NodeType | 'ARROW' | null {
+  const trimmed = name.trim();
+  for (const row of NUMBERED_LAYERS) {
+    for (const prefix of row.prefixes) {
+      const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`^${escaped} \\d+$`, 'i').test(trimmed)) return row.type;
+    }
+  }
+  return null;
+}
+
+export type ToolId = 'select' | 'annotate' | 'frame' | 'section' | 'slice' | 'rectangle' | 'ellipse' | 'polygon' | 'star' | 'line' | 'arrow' | 'pen' | 'pencil' | 'scale' | 'text' | 'hand' | 'eyedropper' | 'color-harmony' | 'comment' | BoardTool;
 
 export interface Guide {
   axis: 'x' | 'y';
@@ -562,7 +590,7 @@ export class Editor {
     this.doc = doc;
     this.measurer = measurer;
     this.pageId = doc.pages()[0]!;
-    this.scene = new SceneGraph(doc, this.pageId);
+    this.scene = new SceneGraph(doc, this.pageId, this.measurer);
     this.attach();
   }
 
@@ -573,7 +601,7 @@ export class Editor {
     this.unsubscribeDoc?.();
     this.doc = doc;
     this.pageId = doc.pages()[0]!;
-    this.scene = new SceneGraph(doc, this.pageId);
+    this.scene = new SceneGraph(doc, this.pageId, this.measurer);
     this.selection = [];
     this.hover = null;
     this.editingText = null;
@@ -635,7 +663,7 @@ export class Editor {
 
   /** @internal Overrides, instance sync, group bounds and auto layout for everything the transaction touched. */
   /** A kind of file's own pass after an edit (a presentation keeps its slides in their grid); `final` — not in the middle of a drag. */
-  editPass: ((tx: Transaction, final: boolean) => void) | null = null;
+  editPass: ((tx: Transaction, final: boolean, gestureChanges?: ChangeSet) => void) | null = null;
 
   postProcess(tx: Transaction, final = true): void {
     // A layer of an open timeline moved by hand: a keyframe at the playhead (Motion, stage 2c).
@@ -701,7 +729,7 @@ export class Editor {
     if (unique.length > 0) this.measureSelected = null;
     if (this.variantEdit) {
       // Leaving the set ends multi-edit; one layer in a variant brings the same layers of the others.
-      if (!this.doc.store.isAlive(this.variantEdit) || unique.some((id) => variantSetOf(this.doc, id) !== this.variantEdit)) this.variantEdit = null;
+      if (unique.length === 0 || !this.doc.store.isAlive(this.variantEdit) || unique.some((id) => variantSetOf(this.doc, id) !== this.variantEdit)) this.variantEdit = null;
       else if (unique.length === 1 && unique[0] !== this.variantEdit) unique = matchingInVariants(this.doc, unique[0]!);
     }
     if (unique.length === this.selection.length && unique.every((id, i) => id === this.selection[i])) return;
@@ -750,8 +778,7 @@ export class Editor {
 
   /**
    * Maps a hit (the deepest node under the cursor) to what a click selects
-   * (FR-CNV-030): the child of the deepest "open" container on the path. The page,
-   * top-level frames and the ancestors of the current selection are open.
+   * (FR-CNV-030): the child of the deepest open container on the path.
    */
   selectableFor(hit: NodeId, deep: boolean): NodeId {
     // A copy made by a repeat group is the group's: a click takes the group (its own layers are edited).
@@ -774,8 +801,10 @@ export class Editor {
     // A boolean operation opens too: double click picks the shape under the pointer (as in Figma).
     for (const id of this.selection) if (this.isContainer(id) || this.doc.type(id) === 'BOOLEAN_OPERATION') open.add(id);
     // Sections organise the page: what is inside them behaves as if it were on the page.
-    // A top-level frame is an artboard, as in Figma: a click takes what is inside it (BUG-104).
-    for (const id of path) if (this.doc.type(id) === 'SECTION' || this.isArtboard(id)) open.add(id);
+    // The focused frame and slides are working surfaces for their contents.
+    for (const id of path) {
+      if (this.doc.type(id) === 'SECTION' || id === this.focusFrame || this.isSlide(id)) open.add(id);
+    }
     let choice = path[0] ?? hit;
     for (let i = 0; i < path.length - 1; i++) {
       if (open.has(path[i]!)) choice = path[i + 1]!;
@@ -784,9 +813,8 @@ export class Editor {
   }
 
   /**
-   * A frame lying on the page or in a section of a design: an artboard (Figma's
-   * top-level frame). A click selects what is in it; its empty part starts a
-   * marquee; the frame itself is taken by its name or with Mod.
+   * A frame lying on the page or in a section of a design. Its empty part
+   * selects the frame on click and starts a marquee on drag.
    */
   isArtboard(id: NodeId): boolean {
     const type = this.doc.type(id);
@@ -817,6 +845,8 @@ export class Editor {
    * keeps to the slide on show. Null — the canvas is free (designs, boards, the «Все слайды» view).
    */
   slideStage: { current: () => NodeId | null; flip: (step: 1 | -1) => void } | null = null;
+  /** Current slide in the navigator, including the all-slides view. */
+  currentSlide: (() => NodeId | null) | null = null;
 
   /** A slide of a presentation: its size comes from the format, so it is never resized or turned by hand (FEAT-165). */
   isSlide(id: NodeId): boolean {
@@ -1125,6 +1155,23 @@ export class Editor {
     return `${prefix} ${max + 1}`;
   }
 
+  /**
+   * A copy of a layer the editor named («Прямоугольник 1») takes the next free number when that
+   * name is already on the page. A name a person wrote stays.
+   */
+  private numberCopy(tx: Transaction, id: NodeId): void {
+    const name = this.doc.get(id, 'name');
+    const kind = numberedLayerKind(name);
+    if (!kind) return;
+    let taken = false;
+    this.doc.store.walk(this.pageId, (other) => {
+      if (other !== id && this.doc.get(other, 'name') === name) taken = true;
+    });
+    if (!taken) return;
+    const next = this.nextName(kind);
+    if (next !== name) tx.set(id, 'name', next);
+  }
+
   // ---------- actions ----------
 
   deleteSelection(): void {
@@ -1248,17 +1295,9 @@ export class Editor {
     return parent !== null && isFrameLike(this.doc.type(parent)) && this.doc.get(parent, 'layoutMode') !== 'NONE' && this.doc.get(id, 'positioning') === 'AUTO';
   }
 
-  /** Выделение, либо текущий слайд, если в режиме «Слайд» ничего не выделено. */
-  private copyIds(): NodeId[] {
-    const ids = this.topLevelSelection();
-    if (ids.length > 0) return ids;
-    const slide = this.slideStage?.current();
-    return slide ? [slide] : [];
-  }
-
   /** Copies the selection to the internal clipboard and returns it as text for the system clipboard. `cut` — components remember this file (step 6). */
   copyText(cut = false): string | null {
-    const ids = this.copyIds();
+    const ids = this.topLevelSelection();
     if (ids.length === 0) return null;
     this.clipboard = toClipboard(this.doc, ids, cut && this.fileId ? this.fileId : null);
     this.clipboardPlain = clipboardPlainText(this.doc, ids);
@@ -1353,6 +1392,7 @@ export class Editor {
           copy.props.x = round2(cx - width / 2 + ((copy.props.x ?? 0) - left));
           copy.props.y = round2(cy - height / 2 + ((copy.props.y ?? 0) - top));
           after = pasteSubtree(tx, copy, parent, { after }, this.doc);
+          this.numberCopy(tx, after);
           return after;
         });
         tx.delete(old);
@@ -1372,26 +1412,11 @@ export class Editor {
     let target = at ? this.containerAt(at) : this.pasteTarget();
     let dx = inPlace ? 0 : 10;
     let dy = dx;
-    // Слайд из этой или другой презентации встаёт на страницу после текущего, а не внутрь слайда.
-    const pastedSlides = !at && this.doc.get(this.doc.rootId, 'fileKind') === 'SLIDES' && data.nodes.every((node) => node.type === 'FRAME' && node.props.slide);
-    const sources = pastedSlides ? [] : (data.sources ?? []).filter((id) => this.doc.store.isAlive(id));
-    let after: NodeId | null = null;
-    if (pastedSlides) {
-      target = this.pageId;
-      const slides = this.doc.children(this.pageId).filter((id) => this.doc.type(id) === 'FRAME');
-      const selected = this.selection
-        .map((id) => {
-          let cur: NodeId | null = id;
-          while (cur && this.doc.parent(cur) !== this.pageId) cur = this.doc.parent(cur);
-          return cur && this.isSlide(cur) ? cur : null;
-        })
-        .find((id): id is NodeId => !!id);
-      after = selected ?? this.slideStage?.current() ?? slides[slides.length - 1] ?? null;
-      dx = 0;
-      dy = 0;
-    } else if (!at && sources.length > 0 && sources.some((src) => this.selection.includes(src) || this.isSelfOrAncestor(src, target))) {
     // Pasting onto the very layer that was copied (it is still selected): the copy goes next to it,
     // never inside it — inside an auto layout card it would become one of its rows and reflow it.
+    const sources = (data.sources ?? []).filter((id) => this.doc.store.isAlive(id));
+    let after: NodeId | null = null;
+    if (!at && sources.length > 0 && sources.some((src) => this.selection.includes(src) || this.isSelfOrAncestor(src, target))) {
       const first = sources[0]!;
       target = this.doc.parent(first) ?? this.pageId;
       const siblings = sources.filter((id) => this.doc.parent(id) === target);
@@ -1441,6 +1466,7 @@ export class Editor {
           copy.props.y = round2((copy.props.y ?? 0) + (frames ? 0 : dy));
           const position = !frames && after && this.doc.parent(after) === into ? { after } : ({ at: 'end' } as const);
           const id = pasteSubtree(tx, copy, into, position, this.doc);
+          this.numberCopy(tx, id);
           if (!frames && after) after = id;
           return id;
         }),
@@ -1500,7 +1526,9 @@ export class Editor {
           node.props.x = (node.props.x ?? 0) + 10;
           node.props.y = (node.props.y ?? 0) + 10;
         }
-        created.push(pasteSubtree(tx, node, parent, { after: id }, this.doc));
+        const copyId = pasteSubtree(tx, node, parent, { after: id }, this.doc);
+        this.numberCopy(tx, copyId);
+        created.push(copyId);
       }
     }, () => created);
     return created;
@@ -1514,10 +1542,14 @@ export class Editor {
     return ids.map((id) => {
       const parent = this.doc.parent(id)!;
       if (this.doc.type(id) === 'COMPONENT' && !componentSetOf(this.doc, id)) {
-        return createInstance(this.doc, tx, id, parent, { x: this.doc.get(id, 'x'), y: this.doc.get(id, 'y') }, { after: id });
+        const inst = createInstance(this.doc, tx, id, parent, { x: this.doc.get(id, 'x'), y: this.doc.get(id, 'y') }, { after: id });
+        this.numberCopy(tx, inst);
+        return inst;
       }
       if (this.doc.type(id) === 'COMPONENT') ensureLayerKeys(this.doc, tx, id);
-      return pasteSubtree(tx, copySubtree(this.doc, id), parent, { after: id }, this.doc);
+      const copyId = pasteSubtree(tx, copySubtree(this.doc, id), parent, { after: id }, this.doc);
+      this.numberCopy(tx, copyId);
+      return copyId;
     });
   }
 
@@ -1688,30 +1720,82 @@ export class Editor {
     }
     if (only && (this.doc.type(only) === 'FRAME' || this.doc.type(only) === 'COMPONENT')) {
       if (this.doc.get(only, 'layoutMode') !== 'NONE') {
-        this.commit(tr('Убрать адаптивную раскладку'), (tx) => tx.set(only, 'layoutMode', 'NONE'));
+        this.commit(tr('Убрать адаптивную раскладку'), (tx) => {
+          tx.set(only, 'layoutMode', 'NONE');
+          for (const key of ['sizingH', 'sizingV'] as const) {
+            if (this.doc.get(only, key).mode === 'HUG') tx.set(only, key, { mode: 'FIXED' });
+          }
+        });
         return;
       }
-      const children = [...this.doc.children(only)];
-      this.commit(tr('Добавить адаптивную раскладку'), (tx) => {
-        const inferred = this.inferAutoLayout(children);
-        // The layers stay where they are: their distances from the frame's edges become its padding (as in Figma).
-        const frame = this.scene.bounds(only);
-        const boxes = children.map((id) => this.scene.bounds(id));
-        const inset = boxes.length
-          ? {
-              paddingLeft: Math.max(0, Math.round(Math.min(...boxes.map((b) => b.x)) - frame.x)),
-              paddingTop: Math.max(0, Math.round(Math.min(...boxes.map((b) => b.y)) - frame.y)),
-              paddingRight: Math.max(0, Math.round(frame.x + frame.width - Math.max(...boxes.map((b) => b.x + b.width)))),
-              paddingBottom: Math.max(0, Math.round(frame.y + frame.height - Math.max(...boxes.map((b) => b.y + b.height)))),
-            }
-          : {};
-        tx.update(only, { ...inferred, ...inset, sizingH: { mode: 'HUG' }, sizingV: { mode: 'HUG' } });
-        const ordered = this.sortedSpatially(children, inferred.layoutMode === 'HORIZONTAL');
-        ordered.forEach((id, i) => tx.move(id, only, { index: i }));
-      });
+      this.enableFrameAutoLayout(only);
       return;
     }
     if (ids.length > 0) this.frameSelection(true);
+  }
+
+  /** Add a flow only where the current geometry can be expressed by one straight stack. */
+  private enableFrameAutoLayout(frame: NodeId): void {
+    const d = this.doc;
+    const children = d.children(frame);
+    const flow = children.filter((id) => d.get(id, 'visible') && d.get(id, 'positioning') === 'AUTO');
+    const width = d.get(frame, 'width');
+    const height = d.get(frame, 'height');
+    const close = (a: number, b: number) => Math.abs(a - b) < 0.01;
+    const fits = flow.every((id) => close(d.get(id, 'rotation'), 0)
+      && (['sizingH', 'sizingV'] as const).every((key) => d.get(id, key).mode === 'FIXED')
+      && (['minWidth', 'maxWidth', 'minHeight', 'maxHeight'] as const).every((key) => d.get(id, key) === null));
+    const boxes = flow.map((id) => ({ id, x: d.get(id, 'x'), y: d.get(id, 'y'), width: d.get(id, 'width'), height: d.get(id, 'height') }));
+    const content = unionAll(boxes);
+    const stack = (horizontal: boolean) => {
+      if (!content || !fits || content.x < 0 || content.y < 0 || content.x + content.width > width || content.y + content.height > height) return null;
+      const along = horizontal ? 'x' : 'y';
+      const size = horizontal ? 'width' : 'height';
+      const across = horizontal ? 'y' : 'x';
+      const crossSize = horizontal ? 'height' : 'width';
+      const ordered = [...boxes].sort((a, b) => a[along] - b[along]);
+      if (flow.length !== children.length && !ordered.every((box, i) => box.id === flow[i])) return null;
+      const gap = (i: number) => ordered[i]![along] - ordered[i - 1]![along] - ordered[i - 1]![size];
+      const spacing = ordered.length > 1 ? gap(1) : 0;
+      if (spacing < 0 || !ordered.slice(1).every((_, i) => close(gap(i + 1), spacing))) return null;
+      const alignments = [
+        ['MIN', 0], ['CENTER', 0.5], ['MAX', 1],
+      ] as const;
+      const alignment = alignments.find(([, anchor]) => boxes.every((box) =>
+        close(box[across] + box[crossSize] * anchor, content[across] + content[crossSize] * anchor)));
+      return alignment ? { ordered, spacing, alignment: alignment[0] } : null;
+    };
+    const preferHorizontal = boxes.length > 1 && !!content && content.width >= content.height;
+    const preferred = stack(preferHorizontal);
+    const fallback = preferred ? null : stack(!preferHorizontal);
+    const arranged = preferred ?? fallback;
+    const horizontal = fallback ? !preferHorizontal : preferHorizontal;
+    this.commit(tr('Добавить адаптивную раскладку'), (tx) => {
+      tx.update(frame, {
+        layoutMode: horizontal ? 'HORIZONTAL' : 'VERTICAL',
+        layoutWrap: false,
+        spacingMode: 'FIXED',
+        strokesIncludedInLayout: false,
+        itemReverseZIndex: false,
+        primaryAlign: 'MIN',
+        counterAlign: arranged?.alignment ?? 'MIN',
+        itemSpacing: arranged?.spacing ?? 0,
+        paddingLeft: arranged && content ? content.x : 0,
+        paddingTop: arranged && content ? content.y : 0,
+        paddingRight: arranged && content ? width - content.x - content.width : 0,
+        paddingBottom: arranged && content ? height - content.y - content.height : 0,
+      });
+      for (const key of ['sizingH', 'sizingV'] as const) {
+        if (d.get(frame, key).mode === 'HUG') tx.set(frame, key, { mode: 'FIXED' });
+      }
+      if (arranged) {
+        if (flow.length === children.length && arranged.ordered.some((box, index) => box.id !== flow[index])) {
+          arranged.ordered.forEach((box, index) => tx.move(box.id, frame, { index }));
+        }
+      } else {
+        for (const id of flow) tx.set(id, 'positioning', 'ABSOLUTE');
+      }
+    });
   }
 
   /** Frames with auto layout in the selection and inside it (an instance's inside follows its component). */
@@ -1804,16 +1888,20 @@ export class Editor {
     const box = unionAll(ids.map((id) => this.scene.bounds(id)));
     if (!box) return;
     const pivot = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const targets = ids.map((id) => {
+      const w = this.doc.get(id, 'width');
+      const h = this.doc.get(id, 'height');
+      const c = apply(this.scene.world(id), { x: w / 2, y: h / 2 });
+      const mirrored = axis === 'H' ? { x: 2 * pivot.x - c.x, y: c.y } : { x: c.x, y: 2 * pivot.y - c.y };
+      const parent = this.doc.parent(id)!;
+      const world = this.scene.world(parent);
+      const parentRotation = Math.atan2(world.b, world.a) * 180 / Math.PI;
+      return { id, w, h, centre: this.toParentSpace(parent, mirrored), parentRotation, inLayout: this.inAutoLayout(id) };
+    });
     this.commit(axis === 'H' ? tr('Отразить по горизонтали') : tr('Отразить по вертикали'), (tx) => {
-      for (const id of ids) {
-        const w = this.doc.get(id, 'width');
-        const h = this.doc.get(id, 'height');
-        const c = apply(this.scene.world(id), { x: w / 2, y: h / 2 });
-        const mirrored = axis === 'H' ? { x: 2 * pivot.x - c.x, y: c.y } : { x: c.x, y: 2 * pivot.y - c.y };
-        const parent = this.doc.parent(id)!;
-        const rotation = this.mirrorLayer(tx, id, axis);
-        if (this.inAutoLayout(id)) continue;
-        placeCentre(tx, id, this.toParentSpace(parent, mirrored), w, h, rotation);
+      for (const { id, w, h, centre, parentRotation, inLayout } of targets) {
+        const rotation = this.mirrorLayer(tx, id, axis, -2 * parentRotation);
+        if (!inLayout) placeCentre(tx, id, centre, w, h, rotation);
       }
     });
   }
@@ -1854,20 +1942,19 @@ export class Editor {
   }
 
   /** Mirrors a layer inside its own box (and its children in it); returns its new rotation. */
-  private mirrorLayer(tx: Transaction, id: NodeId, axis: 'H' | 'V'): number {
+  private mirrorLayer(tx: Transaction, id: NodeId, axis: 'H' | 'V', rotationOffset = 0): number {
     const d = this.doc;
     const type = d.type(id);
     const w = d.get(id, 'width');
     const h = d.get(id, 'height');
     const r = d.get(id, 'rotation');
-    // A regular polygon or star is symmetric left to right: upside down is the same shape turned half round.
-    if ((type === 'POLYGON' || type === 'STAR') && axis === 'V') {
-      const rotation = normalizeDegrees(180 - r);
-      tx.set(id, 'rotation', rotation);
-      return rotation;
-    }
-    const rotation = normalizeDegrees(-r);
+    // A regular polygon's vertical reflection is its horizontal reflection rotated by half a turn.
+    const turns = (type === 'POLYGON' || type === 'STAR') && axis === 'V';
+    if (turns) axis = 'H';
+    const rotation = normalizeDegrees((turns ? 180 : 0) - r + rotationOffset);
     if (rotation !== r) tx.set(id, 'rotation', rotation);
+    const warp = d.get(id, 'warp');
+    if (warp) tx.set(id, 'warp', mirrorWarp(warp, axis));
     const m = (p: Point): Point => (axis === 'H' ? { x: w - p.x, y: p.y } : { x: p.x, y: h - p.y });
     const net = d.get(id, 'vectorNetwork');
     if (net) tx.set(id, 'vectorNetwork', mapNetwork(net, m));
@@ -2320,7 +2407,7 @@ export class Editor {
   }
 
   /** A new component around these layers (same parent as the first), at their bounds; its id. */
-  private wrapInComponent(tx: Transaction, ids: readonly NodeId[]): NodeId {
+  wrapInComponent(tx: Transaction, ids: readonly NodeId[]): NodeId {
     const parent = this.doc.parent(ids[0]!)!;
     const ordered = this.sortedByPaintOrder([...ids]);
     const bounds = unionAll(ordered.map((id) => this.scene.bounds(id)))!;
@@ -2656,7 +2743,7 @@ export class Editor {
       return;
     }
     let result = '';
-    this.commit(tr('Слить в одну фигуру'), (tx) => {
+    this.commit(tr('Преобразовать в одну векторную фигуру'), (tx) => {
       const first = shapes[0]!;
       // A rounded polygon or star alone keeps its corners as points with the radius (as in Figma), not as arcs.
       const d = this.doc;
@@ -3033,7 +3120,7 @@ export class Editor {
       return null;
     }
     let id: NodeId = '';
-    this.commit(tr('Поставить копию компонента'), (tx) => {
+    this.commit(tr('Вставить копию компонента'), (tx) => {
       const local = this.toParentSpace(parent, point);
       id = createInstance(this.doc, tx, component, parent, { x: round2(local.x), y: round2(local.y) });
     }, () => [id]);
@@ -3294,16 +3381,6 @@ export class Editor {
     this.zoomTo(this.viewport.stepZoom(direction));
   }
 
-  // ---------- accessibility check (FEAT-222) ----------
-
-  /** Layers numbered on the canvas in screen-reader order («Проверка доступности», FEAT-222); empty — none. */
-  readingMarks: NodeId[] = [];
-
-  setReadingMarks(ids: NodeId[]): void {
-    this.readingMarks = ids;
-    this.requestOverlay();
-  }
-
   // ---------- focus view (step 7) ----------
 
   /** The top-level frame shown alone (Dev Mode's focus view): the rest of the page is covered, cannot be clicked, and the layers list shows only it. */
@@ -3362,10 +3439,11 @@ export class Editor {
     this.setFocus(frames[(at + step + frames.length) % frames.length]!);
   }
 
-  zoomToFit(): void {
+  zoomToFit(bottomInset = 0): void {
+    if (this.slideStage) return this.fitStage();
     const bounds = this.scene.contentBounds();
     if (!bounds) return this.glideTo({ zoom: 1, offsetX: this.screenSize.width / 2, offsetY: this.screenSize.height / 2 });
-    this.glideTo(this.fitted(bounds, 64, 1));
+    this.glideTo(this.fitted(bounds, 64, 1, 0, bottomInset));
   }
 
   /** `rightInset` — screen pixels on the right covered by a panel (the selection is shown left of it). */
@@ -3375,16 +3453,23 @@ export class Editor {
     this.glideTo(this.fitted(bounds, 80, opts.maxZoom ?? 8, opts.rightInset ?? 0));
   }
 
+  zoomToLastSelected(): void {
+    const id = this.selection.at(-1);
+    if (!id) return;
+    this.zoomToBounds(this.scene.bounds(id), 80);
+  }
+
   /** Shows a rectangle of the world whole (a slide, all slides), with `padding` screen pixels around. */
-  zoomToBounds(bounds: Rect, padding = 48): void {
-    this.glideTo(this.fitted(bounds, padding, 8));
+  zoomToBounds(bounds: Rect, padding = 48, bottomInset = 0): void {
+    this.glideTo(this.fitted(bounds, padding, 8, 0, bottomInset));
   }
 
   /** The view that would show `bounds` (the current one is not changed). */
-  private fitted(bounds: Rect, padding: number, maxZoom: number, rightInset = 0): { zoom: number; offsetX: number; offsetY: number } {
+  private fitted(bounds: Rect, padding: number, maxZoom: number, rightInset = 0, bottomInset = 0): { zoom: number; offsetX: number; offsetY: number } {
     const now = this.viewport.toJSON();
     const width = Math.max(this.screenSize.width - rightInset, this.screenSize.width / 3);
-    this.viewport.fit(bounds, width, this.screenSize.height, padding, maxZoom);
+    const height = Math.max(this.screenSize.height - bottomInset, this.screenSize.height / 3);
+    this.viewport.fit(bounds, width, height, padding, maxZoom);
     const target = this.viewport.toJSON();
     this.viewport.restore(now);
     return target;
@@ -3540,20 +3625,12 @@ export class Editor {
     return target;
   }
 
-  /**
-   * The «Слайд» view (FEAT-165): no zooming out past the whole slide, which then stands in
-   * the middle; zoomed in, the view moves only over the slide, never off it.
-   */
+  /** Centers a slide on axes where it fits and constrains panning on the other axes. */
   private keepToStage(): void {
     const id = this.slideStage?.current();
     if (!id || !this.doc.store.isAlive(id)) return;
     const b = this.scene.bounds(id);
-    const fit = this.stageView(b);
     const v = this.viewport;
-    if (v.zoom <= fit.zoom + 1e-6) {
-      v.restore(fit);
-      return;
-    }
     const pad = Editor.STAGE_PADDING;
     const clampAxis = (offset: number, start: number, size: number, screen: number) => {
       const lo = screen - pad - (start + size) * v.zoom;
@@ -3572,11 +3649,12 @@ export class Editor {
     this.requestViewport();
   }
 
-  /** Whether the slide on show fills the view whole (scrolling then turns slides). */
-  stageFitted(): boolean {
+  /** Whether the slide is at fit zoom, optionally counting smaller zooms for scrolling. */
+  stageFitted(includeSmaller = false): boolean {
     const id = this.slideStage?.current();
     if (!id || !this.doc.store.isAlive(id)) return false;
-    return this.viewport.zoom <= this.stageView(this.scene.bounds(id)).zoom + 1e-6;
+    const difference = this.viewport.zoom - this.stageView(this.scene.bounds(id)).zoom;
+    return (includeSmaller ? difference : Math.abs(difference)) <= 1e-6;
   }
 
   requestOverlay(): void {
@@ -4059,6 +4137,7 @@ export interface PickedProperty {
 export class EditorGesture {
   private readonly editor: Editor;
   private readonly gesture: Gesture;
+  private readonly changes = new ChangeSet();
   /** Layers made during the gesture: copied into the other variants when it ends (multi-edit variants). */
   private readonly created: NodeId[] = [];
 
@@ -4072,6 +4151,7 @@ export class EditorGesture {
       fn(tx);
       this.created.push(...tx.changes.created);
       this.editor.postProcess(tx, false);
+      if (this.editor.editPass) this.changes.merge(tx.changes);
     });
   }
 
@@ -4089,7 +4169,7 @@ export class EditorGesture {
     }
     // The drag is over: what the file's own pass waited for (a slide dropped into its new place) happens in the same step.
     const pass = this.editor.editPass;
-    if (pass) this.gesture.update((tx) => pass(tx, true));
+    if (pass) this.gesture.update((tx) => pass(tx, true, this.changes));
     this.gesture.commit([...this.editor.selection]);
   }
 
@@ -4145,18 +4225,27 @@ export function themePageBackground(): Color {
  * The page background as shown. The two theme defaults (#F5F5F5 and #1E1E1E)
  * mean "the canvas colour of the theme": a file started in the dark theme must
  * not keep a dark canvas in a light interface (and the other way round). Any
- * other colour was chosen by hand and is shown as is; «Сбросить» in the panel
- * puts the theme's colour back.
+ * other colour was chosen by hand. A translucent colour is composited over
+ * the theme canvas. The inspector edits the original color and its alpha.
  */
-export function shownPageBackground(stored: Color): Color {
-  return isThemePageBackground(stored) ? themePageBackground() : stored;
+export function shownPageBackground(stored: Color, slides = false): Color {
+  if (isThemePageBackground(stored) || (slides && isDark() && isDefaultSlideBackdrop(stored))) return themePageBackground();
+  if (stored.a === 1) return stored;
+  const base = themePageBackground();
+  const blend = (channel: 'r' | 'g' | 'b') => stored[channel] * stored.a + base[channel] * (1 - stored.a);
+  return { r: blend('r'), g: blend('g'), b: blend('b'), a: 1 };
+}
+
+/** The presentation workspace colour stored in slide documents. */
+export function isDefaultSlideBackdrop(color: Color): boolean {
+  return color.r === 0.93 && color.g === 0.93 && color.b === 0.94 && color.a === 1;
 }
 
 /** One of the two theme defaults (#F5F5F5, #1E1E1E): the canvas colour of the theme, not chosen by hand. */
 export function isThemePageBackground(stored: Color): boolean {
   const near = (v: number, t: number) => Math.abs(v - t) < 1.5 / 255;
   const isDefault = (t: number) => near(stored.r, t) && near(stored.g, t) && near(stored.b, t);
-  return isDefault(30 / 255) || isDefault(245 / 255);
+  return stored.a === 1 && (isDefault(30 / 255) || isDefault(245 / 255));
 }
 
 const BOOLEAN_NAMES: Record<BooleanOp, string> = { UNION: tr('Объединение'), SUBTRACT: tr('Вычитание'), INTERSECT: tr('Пересечение'), EXCLUDE: tr('Исключение') };

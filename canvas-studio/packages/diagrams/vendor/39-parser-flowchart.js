@@ -160,7 +160,7 @@ function parseFlowchart(text) {
         if (m) return ensureByLabel(m[1].trim(), 'rect', lineNo);
 
         if (/^[A-Za-zА-Яа-яЁё0-9_]+$/.test(s)) {
-            return ensureNode(s, s, 'rect', lineNo);
+            return nodes.get(s) || ensureNode(s, s, 'rect', lineNo);
         }
         return ensureByLabel(s, 'rect', lineNo);
     }

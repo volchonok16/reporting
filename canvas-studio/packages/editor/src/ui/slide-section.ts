@@ -23,9 +23,14 @@ export function buildSlideSection(editor: Editor, section: (title: string, ...ac
   const play = h('button', { class: 'icon-button', type: 'button', title: tr('Показ с этого слайда'), 'aria-label': tr('Показ с этого слайда'), onclick: onPresent }, '▶');
   const body = section(tr('Слайд'), play);
   const t = info.transition ?? { type: 'NONE', duration: 400 };
-  const kind = h('select', { class: 'field-select', disabled: ro, 'aria-label': tr('Переход') }, ...TRANSITIONS().map(([v, label]) => h('option', { value: v, selected: v === t.type }, label))) as HTMLSelectElement;
-  const duration = h('select', { class: 'field-select', disabled: ro || t.type === 'NONE', 'aria-label': tr('Длительность перехода') }, ...[200, 300, 400, 600, 800, 1000].map((ms) => h('option', { value: String(ms), selected: ms === t.duration }, tr('{0} мс', ms)))) as HTMLSelectElement;
-  const setTransition = () => write(tr('Переход слайда'), { transition: { type: kind.value as SlideTransition['type'], duration: Number(duration.value) } });
+  const kind = h('select', { class: 'field-select', disabled: ro, title: TRANSITIONS().find(([value]) => value === t.type)?.[1], 'aria-label': tr('Переход') }, ...TRANSITIONS().map(([v, label]) => h('option', { value: v, selected: v === t.type }, label))) as HTMLSelectElement;
+  const duration = h('input', { class: 'field-input', type: 'number', min: 0, step: 1, value: String(t.duration), disabled: ro || t.type === 'NONE', 'aria-label': tr('Длительность перехода (мс)') });
+  const setTransition = () => {
+    const ms = duration.valueAsNumber;
+    const value = Number.isSafeInteger(ms) && ms >= 0 ? ms : t.duration;
+    duration.value = String(value);
+    write(tr('Переход слайда'), { transition: { type: kind.value as SlideTransition['type'], duration: value } });
+  };
   kind.addEventListener('change', () => {
     duration.disabled = kind.value === 'NONE';
     setTransition();
@@ -35,7 +40,11 @@ export function buildSlideSection(editor: Editor, section: (title: string, ...ac
   skip.addEventListener('change', () => write(skip.checked ? tr('Пропускать слайд') : tr('Показывать слайд'), { skip: skip.checked }));
   // The notes are under the slide (FEAT-166), as in Figma Slides.
   body.append(
-    h('div', { class: 'slide-row' }, h('span', { class: 'field-label' }, tr('Переход')), kind, duration),
+    h('div', { class: 'slide-transition' },
+      h('span', { class: 'field-label' }, tr('Переход')),
+      h('div', { class: 'field select-wrap' }, kind),
+      h('label', { class: 'field' }, duration, h('span', { class: 'field-label' }, tr('мс'))),
+    ),
     h('label', { class: 'slide-check' }, skip, h('span', {}, tr('Пропускать при показе'))),
   );
 }

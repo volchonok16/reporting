@@ -2,8 +2,9 @@
 // paint order and a spatial index for culling and hit-testing.
 // It never mutates the document; it only listens to change sets.
 
-import type { ChangeSet, Document, NodeId, PropKey } from '#core';
-import { isSketched, nodePaths } from '#layout';
+import { extrusionOf } from './extrusion.ts';
+import { ChangeSet, type Document, type NodeId, type PropKey } from '#core';
+import { isSketched, lineOffset, nodePaths, textBlockTop, textStyleOf, type TextMeasurer } from '#layout';
 import {
   IDENTITY,
   apply,
@@ -65,7 +66,11 @@ export class SceneGraph {
   private readonly worldCache = new Map<NodeId, Matrix>();
   private readonly boundsCache = new Map<NodeId, Rect>();
   private readonly renderBoundsCache = new Map<NodeId, Rect>();
+  private readonly textOverflowCache = new Map<NodeId, Rect | null>();
+  private readonly textMeasurer?: TextMeasurer;
   private readonly order = new Map<NodeId, number>();
+  private orderDirty = true;
+  private readonly changedLeaves = new Set<NodeId>();
   private readonly index = new SpatialIndex<NodeId>(512);
   private structureDirty = true;
   private readonly dirtyGeometry = new Set<NodeId>();
@@ -140,15 +145,18 @@ export class SceneGraph {
     };
   }
 
-  constructor(doc: Document, pageId: NodeId) {
+  constructor(doc: Document, pageId: NodeId, textMeasurer?: TextMeasurer) {
     this.doc = doc;
     this.pageId = pageId;
+    this.textMeasurer = textMeasurer;
   }
 
   setPage(pageId: NodeId): void {
     if (pageId === this.pageId) return;
     this.pageId = pageId;
     this.structureDirty = true;
+    this.orderDirty = true;
+    this.imageUsers = null;
     this.damageAll = true;
     this.version++;
   }
@@ -170,22 +178,25 @@ export class SceneGraph {
   /** Invalidates caches affected by a change set. */
   invalidate(changes: ChangeSet): void {
     this.version++;
-    for (const id of changes.touched()) {
+    if (changes.structural || [...changes.updated.values()].some((keys) => keys.has('fills') || keys.has('strokes') || keys.has('effects'))) this.imageUsers = null;
+    const touched = changes.touched();
+    for (const id of touched) {
       // Moved or turned as a whole: the layer's own picture stays, its parents' changes.
       const keys = changes.updated.get(id);
-      if (!keys || [...keys].some((k) => !PLACEMENT_KEYS.has(k))) this.painted.set(id, this.version);
+      if (!keys || [...keys].some((k) => !PLACEMENT_KEYS.has(k))) {
+        this.painted.set(id, this.version);
+        this.textOverflowCache.delete(id);
+        if (this.textMeasurer && this.doc.store.record(id)?.type === 'TEXT') this.dirtyGeometry.add(id);
+      }
       for (const a of this.doc.store.ancestors(id)) this.painted.set(a, this.version);
     }
-    this.noteDamage(changes);
-    if (changes.structural) {
-      this.structureDirty = true;
-      return;
-    }
+    this.noteDamage(changes, touched);
+    if (changes.structural) this.invalidateStructure(changes);
     // Stacking order flipped or the layout gone: paint order changes (hit-testing follows it).
     for (const keys of changes.updated.values()) {
       if (keys.has('itemReverseZIndex') || keys.has('layoutMode')) {
-        this.structureDirty = true;
-        return;
+        this.orderDirty = true;
+        break;
       }
     }
     for (const [id, keys] of changes.updated) {
@@ -198,23 +209,100 @@ export class SceneGraph {
     }
   }
 
+  private invalidateStructure(changes: ChangeSet): void {
+    this.orderDirty = true;
+    if (this.structureDirty) return;
+    const leaves = new Set(changes.created);
+    for (const [id, keys] of changes.updated) if (keys.has('deleted')) leaves.add(id);
+    // Reparenting and whole subtrees stay on the full rebuild path.
+    if (changes.moved.size || [...leaves].some((id) => id === this.pageId || this.doc.children(id).length || this.doc.get(id, 'isMask'))) {
+      this.structureDirty = true;
+      return;
+    }
+    for (const id of leaves) this.changedLeaves.add(id);
+  }
+
+  private imageUsers: Map<string, Set<NodeId>> | null = null;
+  private hasBackdropBlur = false;
+
+  /** Layers on this page that use this decoded resource, including copies in instances. */
+  imageLayers(hash: string): ReadonlySet<NodeId> | undefined {
+    if (!this.imageUsers) {
+      const users = new Map<string, Set<NodeId>>();
+      this.hasBackdropBlur = false;
+      this.doc.store.walk(this.pageId, (id) => {
+        if (this.doc.get(id, 'effects').some((effect) => effect.visible && effect.type === 'BACKGROUND_BLUR')) this.hasBackdropBlur = true;
+        for (const paints of [this.doc.get(id, 'fills'), this.doc.get(id, 'strokes')]) {
+          for (const paint of paints) {
+            if (paint.type !== 'IMAGE') continue;
+            let nodes = users.get(paint.imageHash);
+            if (!nodes) users.set(paint.imageHash, (nodes = new Set()));
+            nodes.add(id);
+          }
+        }
+      });
+      this.imageUsers = users;
+    }
+    return this.imageUsers.get(hash);
+  }
+
+  imageReady(hash: string): boolean {
+    const nodes = this.imageLayers(hash);
+    if (!nodes?.size) return false;
+    // Backdrop filters can sample pixels painted by another branch.
+    if (this.hasBackdropBlur) {
+      this.damageEverything();
+      return true;
+    }
+    const changes = new ChangeSet();
+    for (const id of nodes) {
+      for (const owner of [id, ...this.doc.store.ancestors(id)]) {
+        if (owner === this.pageId) break;
+        if (owner === id || this.doc.type(owner) === 'BOOLEAN_OPERATION' || this.doc.get(owner, 'warp') || this.doc.get(owner, 'effects').some((effect) => effect.visible)) {
+          changes.markUpdated(owner, 'fills');
+        }
+        if (this.doc.get(owner, 'isMask')) {
+          const parent = this.doc.parent(owner);
+          if (parent === this.pageId) {
+            this.damageEverything();
+            return true;
+          }
+          if (parent) changes.markUpdated(parent, 'fills');
+        }
+      }
+    }
+    const users = this.imageUsers;
+    this.invalidate(changes);
+    this.imageUsers = users;
+    return true;
+  }
+
   /** Where the changed layers were painted (and, through masks, what they cropped), before the change. */
-  private noteDamage(changes: ChangeSet): void {
+  private noteDamage(changes: ChangeSet, touched: ReadonlySet<NodeId>): void {
     if (this.damageAll) return;
     // The page's background is under everything: it has no bounds of its own.
     if (changes.updated.get(this.pageId)?.has('backgroundColor')) {
       this.damageAll = true;
       return;
     }
-    for (const id of changes.touched()) {
+    const checkedParents = new Set<NodeId>();
+    for (const id of touched) {
       if (this.quiet.size && this.isQuiet(id)) continue;
       const old = this.renderBoundsCache.get(id);
       if (old) this.damage.push(old);
       // A mask crops the layers above it: their whole parent may look different.
       const parent = this.doc.store.record(id)?.parent;
-      if (parent && this.renderBoundsCache.has(parent) && this.doc.children(parent).some((c) => this.doc.get(c, 'isMask'))) {
-        this.damage.push(this.renderBoundsCache.get(parent)!);
-        this.damageNew.add(parent);
+      if (parent === this.pageId && this.doc.get(id, 'isMask')) {
+        this.damageAll = true;
+        return;
+      }
+      if (parent && (this.doc.get(id, 'isMask') || !checkedParents.has(parent))) {
+        checkedParents.add(parent);
+        const parentBounds = this.renderBoundsCache.get(parent);
+        if (parentBounds && (this.doc.get(id, 'isMask') || this.doc.children(parent).some((c) => this.doc.get(c, 'isMask')))) {
+          this.damage.push(parentBounds);
+          this.damageNew.add(parent);
+        }
       }
       this.damageNew.add(id);
     }
@@ -240,6 +328,12 @@ export class SceneGraph {
     this.damageAll = true;
   }
 
+  /** Font metrics can change before any document property is updated. */
+  invalidateTextMetrics(): void {
+    for (const id of this.textOverflowCache.keys()) this.dirtyGeometry.add(id);
+    this.textOverflowCache.clear();
+  }
+
   /** Areas painted differently since the last call; `all` — anything may have changed. */
   takeDamage(): { all: boolean; rects: Rect[] } {
     this.ensure();
@@ -263,18 +357,45 @@ export class SceneGraph {
       this.rebuild();
       return;
     }
-    if (this.dirtyGeometry.size === 0) return;
-    const roots = [...this.dirtyGeometry].filter((id) => this.doc.store.isAlive(id) && this.order.has(id));
-    this.dirtyGeometry.clear();
-    for (const id of roots) {
-      const parent = this.doc.parent(id);
-      const parentWorld = parent && parent !== this.pageId ? this.world(parent) : IDENTITY;
-      this.computeSubtree(id, parentWorld);
-      // Ancestors' render bounds may have grown or shrunk.
-      for (const ancestor of this.doc.store.ancestors(id)) {
+    if (this.dirtyGeometry.size === 0 && this.changedLeaves.size === 0) return;
+    const ancestors = new Map<NodeId, number>();
+    const addParents = (path: readonly NodeId[]) => {
+      for (const [depth, ancestor] of path.entries()) {
         if (ancestor === this.pageId) break;
-        this.renderBoundsCache.set(ancestor, this.computeRenderBounds(ancestor));
+        ancestors.set(ancestor, path.length - depth);
       }
+    };
+    const added = new Set<NodeId>();
+    for (const id of this.changedLeaves) {
+      if (this.doc.store.isAlive(id)) {
+        const parent = this.doc.parent(id);
+        if (parent === this.pageId || (parent && this.worldCache.has(parent))) {
+          added.add(id);
+          this.dirtyGeometry.add(id);
+        }
+      } else if (this.worldCache.delete(id)) {
+        this.boundsCache.delete(id);
+        this.renderBoundsCache.delete(id);
+        this.index.delete(id);
+        addParents(this.doc.store.ancestors(id));
+      }
+    }
+    const dirty = new Set([...this.dirtyGeometry].filter((id) =>
+      this.doc.store.isAlive(id) && (this.worldCache.has(id) || added.has(id)),
+    ));
+    this.changedLeaves.clear();
+    this.dirtyGeometry.clear();
+    for (const id of dirty) {
+      const path = this.doc.store.ancestors(id);
+      if (path.some((ancestor) => dirty.has(ancestor))) continue;
+      const parent = this.doc.parent(id);
+      const parentWorld = (parent && this.worldCache.get(parent)) || IDENTITY;
+      this.computeSubtree(id, parentWorld);
+      addParents(path);
+    }
+    // Refresh shared bounds once, deepest ancestors first.
+    for (const [ancestor] of [...ancestors].sort((a, b) => b[1] - a[1])) {
+      if (this.worldCache.has(ancestor)) this.renderBoundsCache.set(ancestor, this.computeRenderBounds(ancestor));
     }
   }
 
@@ -282,10 +403,18 @@ export class SceneGraph {
     this.worldCache.clear();
     this.boundsCache.clear();
     this.renderBoundsCache.clear();
-    this.order.clear();
     this.index.clear();
     this.dirtyGeometry.clear();
+    this.changedLeaves.clear();
     this.structureDirty = false;
+    if (!this.doc.store.isAlive(this.pageId)) return;
+    for (const child of this.doc.children(this.pageId)) this.computeSubtree(child, IDENTITY);
+  }
+
+  private ensureOrder(): void {
+    if (!this.orderDirty) return;
+    this.orderDirty = false;
+    this.order.clear();
     if (!this.doc.store.isAlive(this.pageId)) return;
     let n = 0;
     // Paint order: a row or column with "first on top" draws its children backwards.
@@ -296,7 +425,6 @@ export class SceneGraph {
       }
     };
     walk(this.pageId);
-    for (const child of this.doc.children(this.pageId)) this.computeSubtree(child, IDENTITY);
   }
 
   /** Recomputes transforms and bounds for `id` and its descendants; returns its render bounds. */
@@ -315,7 +443,7 @@ export class SceneGraph {
     this.boundsCache.set(id, bounds);
     // A warped layer can be clicked where its picture is (corners dragged beyond the box).
     this.index.set(id, this.warpedBox(id, world) ?? bounds);
-    let render = this.outset(id, bounds);
+    let render = this.outset(id, bounds, world);
     const clips = d.get(id, 'clipsContent');
     for (const child of d.children(id)) {
       const childRender = this.computeSubtree(child, world);
@@ -338,9 +466,13 @@ export class SceneGraph {
   }
 
   /** Strokes outside the box and shadows/blur extend what is painted (exports and culling need it). */
-  private outset(id: NodeId, rect: Rect): Rect {
+  private outset(id: NodeId, rect: Rect, world: Matrix | undefined): Rect {
     let render = rect;
     const d = this.doc;
+    if (world && this.textMeasurer && d.type(id) === 'TEXT') {
+      const overflow = this.textOverflow(id, this.textMeasurer);
+      if (overflow) render = union(render, transformRect(world, overflow));
+    }
     let { left, top, right, bottom } = this.paintMargins(id);
     // A warp may carry the picture beyond the box.
     const warp = d.get(id, 'warp');
@@ -364,6 +496,35 @@ export class SceneGraph {
       render = { x: render.x - left, y: render.y - top, width: render.width + left + right, height: render.height + top + bottom };
     }
     return render;
+  }
+
+  /** The text can wrap outside a fixed box when a font is substituted. Keep its layout bounds for culling. */
+  private textOverflow(id: NodeId, measurer: TextMeasurer): Rect | null {
+    const cached = this.textOverflowCache.get(id);
+    if (cached !== undefined) return cached;
+    const d = this.doc;
+    let overflow: Rect | null = null;
+    if (d.get(id, 'characters') && !d.get(id, 'textPath')) {
+      const width = d.get(id, 'width');
+      const height = d.get(id, 'height');
+      const { layout } = measurer.measure(textStyleOf(d, id), d.get(id, 'textAutoResize') === 'WIDTH_AND_HEIGHT' ? null : width);
+      const alignH = d.get(id, 'textAlignH');
+      const top = textBlockTop(d.get(id, 'textAlignV'), height, layout.height);
+      let left = 0;
+      let right = width;
+      for (const line of layout.lines) {
+        const x = line.x + lineOffset(line, width, alignH);
+        for (const fragment of line.fragments) {
+          left = Math.min(left, x + fragment.x);
+          right = Math.max(right, x + fragment.x + fragment.width);
+        }
+      }
+      const y = Math.min(0, top);
+      const bottom = Math.max(height, top + layout.height);
+      if (left < 0 || right > width || y < 0 || bottom > height) overflow = { x: left, y, width: right - left, height: bottom - y };
+    }
+    this.textOverflowCache.set(id, overflow);
+    return overflow;
   }
 
   /** How far strokes, shadows and blur paint beyond the layer's box, in its own units (no warp). */
@@ -430,10 +591,10 @@ export class SceneGraph {
 
   private computeRenderBounds(id: NodeId): Rect {
     let render = this.bounds(id);
-    render = this.outset(id, render);
+    render = this.outset(id, render, this.worldCache.get(id));
     if (this.doc.get(id, 'clipsContent') && !this.outlines) return render;
     for (const child of this.doc.children(id)) {
-      if (!this.doc.get(child, 'visible') && !this.outlines?.hidden) continue;
+      if (this.doc.type(child) === 'SLICE' || (!this.doc.get(child, 'visible') && !this.outlines?.hidden)) continue;
       const rb = this.renderBoundsCache.get(child);
       if (rb) render = union(render, rb);
     }
@@ -466,6 +627,7 @@ export class SceneGraph {
 
   /** Paint order (higher = painted later = on top). */
   paintOrder(id: NodeId): number {
+    this.ensureOrder();
     return this.order.get(id) ?? -1;
   }
 
@@ -576,6 +738,14 @@ export class SceneGraph {
     // A warped layer is where its picture is: inside the warped outline.
     const warp = this.doc.get(id, 'warp');
     if (warp && w > 0 && h > 0) {
+      const volume = extrusionOf(this.doc, id, warp);
+      if (volume) {
+        if (insideRegion({ contours: volume.cap, rule: 'NONZERO' }, local)) return true;
+        const walls = volume.walls.map((wall) => wall.points);
+        if (walls.some((wall) => polygonContains(wall, local))) return true;
+        return tolerance > 0 && [...volume.cap, ...walls].some((outline) =>
+          outline.some((a, i) => distanceToSegment(local, a, outline[(i + 1) % outline.length]!) <= tolerance));
+      }
       const outline = warpOutline(warp).map((q) => ({ x: q.x * w, y: q.y * h }));
       if (polygonContains(outline, local)) return true;
       return tolerance > 0 && outline.some((a, i) => distanceToSegment(local, a, outline[(i + 1) % outline.length]!) <= tolerance);

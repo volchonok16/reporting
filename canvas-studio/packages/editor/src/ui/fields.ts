@@ -177,14 +177,17 @@ export class NumberField implements Field {
     if (this.editing && document.activeElement === this.input) return;
     this.input.value = value === null ? '' : value === MIXED ? tr('Смешанное') : this.format(value);
     this.input.classList.toggle('mixed', value === MIXED);
+    this.input.title = value === MIXED ? tr('Смешанное') : '';
     this.input.classList.remove('invalid');
   }
 }
 
 export interface ColorFieldOptions {
+  noOpacity?: boolean;
   title: string;
   read: () => Mixed<{ color: Color; opacity: number }> | null;
   write: (color: Color, opacity: number) => void;
+  createVariable?: () => void;
 }
 
 /** Colour swatch + hex + opacity. */
@@ -201,7 +204,7 @@ export class ColorField implements Field {
     this.swatch = h('button', { class: 'color-swatch', type: 'button', title: options.title, 'aria-label': tr('{0}: выбрать цвет', options.title), 'aria-haspopup': 'dialog' });
     this.hex = h('input', { class: 'field-input hex', type: 'text', spellcheck: false, 'aria-label': `${options.title}: HEX` });
     this.opacity = h('input', { class: 'field-input opacity', type: 'text', inputmode: 'decimal', 'aria-label': tr('{0}: непрозрачность', options.title) });
-    this.el = h('div', { class: 'field color-field' }, this.swatch, this.hex, this.opacity, h('span', { class: 'field-suffix' }, '%'));
+    this.el = h('div', { class: 'field color-field' }, this.swatch, this.hex, ...(options.noOpacity ? [] : [h('span', { class: 'color-opacity' }, this.opacity, h('span', { class: 'field-suffix' }, '%'))]));
     this.swatch.addEventListener('click', () => {
       const cur = this.options.read();
       if (cur === null) return;
@@ -210,6 +213,8 @@ export class ColorField implements Field {
         anchor: this.swatch,
         color: start.color,
         opacity: start.opacity,
+        noOpacity: options.noOpacity,
+        createVariable: cur === MIXED ? undefined : this.options.createVariable,
         onChange: (color, opacity) => {
           this.options.write(color, opacity);
           this.refresh();
@@ -224,7 +229,8 @@ export class ColorField implements Field {
     };
     const commitOpacity = () => {
       const cur = this.options.read();
-      const n = Number(this.opacity.value.replace('%', '').replace(',', '.'));
+      const entered = this.opacity.value.replace('%', '').replace(',', '.').trim();
+      const n = entered ? Number(entered) : NaN;
       if (cur !== null && cur !== MIXED && Number.isFinite(n)) this.options.write(cur.color, Math.max(0, Math.min(100, n)) / 100);
       this.refresh();
     };
@@ -379,6 +385,127 @@ export class TextField implements Field {
     if (document.activeElement === this.input) return;
     this.input.value = value === null ? '' : value === MIXED ? '' : value;
     this.input.placeholder = value === MIXED ? tr('Смешанное') : '';
+  }
+}
+
+export interface MetricFieldOptions {
+  /** Icon drawn in the label (line height, letter spacing). */
+  icon: string;
+  title: string;
+  /** How to type a value, shown in the tooltip. */
+  hint: string;
+  read: () => Mixed<string> | null;
+  /** Returns false when the text cannot be applied. */
+  write: (text: string) => boolean;
+  /** The value at the start of a drag, so later steps add to it. */
+  scrubStart: () => void;
+  /** `delta` is the drag so far, in the same steps as a number field (Shift ×10, Alt ×0.1). */
+  scrub: (delta: number) => void;
+}
+
+/** One icon and one value, as Figma's line height and letter spacing: the unit is part of the text. */
+export class MetricField implements Field {
+  readonly el: HTMLElement;
+  private readonly input: HTMLInputElement;
+  private readonly options: MetricFieldOptions;
+  private editing = false;
+  private disposed = false;
+
+  constructor(options: MetricFieldOptions) {
+    this.options = options;
+    const label = h('span', { class: 'field-label', title: options.title }, icon(options.icon, 12));
+    this.input = h('input', { class: 'field-input', type: 'text', spellcheck: false, 'aria-label': options.title });
+    const caption = { 'data-caption': options.title.split(/,| \(| —/)[0]! };
+    this.el = h('label', { class: 'field number-field', title: `${options.title}. ${options.hint}`, ...caption }, label, this.input);
+
+    this.input.addEventListener('focus', () => {
+      this.editing = true;
+      this.input.select();
+    });
+    this.input.addEventListener('blur', () => {
+      if (this.editing) this.commitInput();
+      this.editing = false;
+    });
+    this.input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.commitInput();
+        this.input.select();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.editing = false;
+        this.refresh();
+        this.input.blur();
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const step = (e.shiftKey ? 10 : e.altKey ? 0.1 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
+        if (this.options.read() !== null && this.options.read() !== MIXED) {
+          this.options.scrubStart();
+          this.options.scrub(step);
+        }
+        this.refresh();
+        this.input.select();
+      }
+      e.stopPropagation();
+    });
+
+    label.addEventListener('pointerdown', (e) => {
+      const current = this.options.read();
+      if (current === null || current === MIXED) return;
+      e.preventDefault();
+      label.setPointerCapture(e.pointerId);
+      let total = 0;
+      this.options.scrubStart();
+      this.el.classList.add('scrubbing');
+      document.documentElement.classList.add('scrubbing');
+      const move = (ev: PointerEvent) => {
+        if (this.disposed) return;
+        total += ev.movementX * (ev.shiftKey ? 10 : ev.altKey ? 0.1 : 1);
+        this.options.scrub(Math.round(total * 100) / 100);
+        this.refresh();
+      };
+      const up = () => {
+        label.removeEventListener('pointermove', move);
+        label.removeEventListener('pointerup', up);
+        label.removeEventListener('lostpointercapture', up);
+        this.el.classList.remove('scrubbing');
+        document.documentElement.classList.remove('scrubbing');
+      };
+      label.addEventListener('pointermove', move);
+      label.addEventListener('pointerup', up);
+      label.addEventListener('lostpointercapture', up);
+    });
+    this.refresh();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.editing = false;
+  }
+
+  private commitInput(): void {
+    if (this.disposed || !this.el.isConnected) return;
+    const text = this.input.value.trim();
+    const current = this.options.read();
+    if (current === null) return;
+    if (text === '' || text === current || (current === MIXED && text === tr('Смешанное'))) {
+      this.refresh();
+      return;
+    }
+    const ok = this.options.write(text);
+    this.input.classList.toggle('invalid', !ok);
+    this.refresh();
+  }
+
+  refresh(): void {
+    const value = this.options.read();
+    this.el.classList.toggle('disabled', value === null);
+    this.input.disabled = value === null;
+    if (this.editing && document.activeElement === this.input) return;
+    this.input.value = value === null ? '' : value === MIXED ? tr('Смешанное') : value;
+    this.input.classList.toggle('mixed', value === MIXED);
+    this.input.title = value === MIXED ? tr('Смешанное') : '';
+    this.input.classList.remove('invalid');
   }
 }
 

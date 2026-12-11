@@ -659,7 +659,8 @@ export class BoardView {
       if (step > 3000) return;
       const r = Math.max(0.6, Math.min(1.4, 1.1 * Math.sqrt(zoom))) / zoom;
       const dark = typeof matchMedia === 'function' && document.documentElement.dataset.theme !== 'light' && (document.documentElement.dataset.theme === 'dark' || matchMedia('(prefers-color-scheme: dark)').matches);
-      ctx.fillStyle = dark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.17)';
+      const zoomFade = Math.min(1, Math.max(0.3, Math.sqrt(editor.viewport.zoom)));
+      ctx.fillStyle = dark ? `rgba(255,255,255,${0.16 * zoomFade})` : `rgba(0,0,0,${0.14 * zoomFade})`;
       const x0 = Math.floor(visible.x / step) * step;
       const y0 = Math.floor(visible.y / step) * step;
       for (let y = y0; y <= visible.y + visible.height + step; y += step) {

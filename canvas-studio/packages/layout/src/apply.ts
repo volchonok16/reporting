@@ -3,7 +3,7 @@
 // in the same transaction, so collaborators, exports and undo all see it.
 
 import { isFrameLike, isGroupLike, type Document, type NodeId, type Transaction } from '#core';
-import { warpOutline, type Point } from '#geometry';
+import { extrusionBack, warpOutline, type Point } from '#geometry';
 import { LayoutEngine } from './engine.ts';
 import { nodePaths } from './node-paths.ts';
 import type { TextMeasurer } from './text-measure.ts';
@@ -16,39 +16,49 @@ const EPS = 0.001;
  */
 export function layoutRootFor(doc: Document, id: NodeId): NodeId | null {
   if (!doc.store.has(id)) return null;
+  return findLayoutRoot(doc, id);
+}
+
+function findLayoutRoot(doc: Document, id: NodeId, known?: Map<NodeId, NodeId | null>): NodeId | null {
+  const cached = known?.get(id);
+  if (cached !== undefined) return cached;
   const type = doc.type(id);
   const isAuto = (n: NodeId) => isFrameLike(doc.type(n)) && doc.get(n, 'layoutMode') !== 'NONE';
   let root: NodeId | null = isAuto(id) || type === 'TEXT' ? id : null;
   let current = id;
+  const visited = known ? [id] : null;
   for (;;) {
     const parent = doc.parent(current);
     if (parent === null || !isAuto(parent)) break;
     root = parent;
     current = parent;
+    const reused = known?.get(parent);
+    if (reused !== undefined) {
+      root = reused;
+      break;
+    }
+    visited?.push(parent);
   }
+  if (known && visited) for (const node of visited) known.set(node, root);
   return root;
 }
 
 /** Recomputes layout for everything affected by `changed` and writes the results through `tx`. */
 export function applyLayout(doc: Document, tx: Transaction, changed: Iterable<NodeId>, measurer: TextMeasurer): void {
   const roots = new Set<NodeId>();
+  const known = new Map<NodeId, NodeId | null>();
   for (const id of changed) {
     if (!doc.store.isAlive(id)) {
       // A removed child still affects its former auto layout parent.
       const parent = doc.store.record(id)?.parent;
       if (parent && doc.store.isAlive(parent)) {
-        const root = layoutRootFor(doc, parent);
+        const root = findLayoutRoot(doc, parent, known);
         if (root) roots.add(root);
       }
       continue;
     }
-    const root = layoutRootFor(doc, id);
+    const root = findLayoutRoot(doc, id, known);
     if (root) roots.add(root);
-    const parent = doc.parent(id);
-    if (parent) {
-      const parentRoot = layoutRootFor(doc, parent);
-      if (parentRoot && isFrameLike(doc.type(parent)) && doc.get(parent, 'layoutMode') !== 'NONE') roots.add(parentRoot);
-    }
   }
   // Every root is the top of its own chain of auto layout frames, so no outer pass reaches it: an auto
   // layout frame inside a plain frame inside another auto layout frame is laid out by itself (BUG-090).
@@ -157,7 +167,7 @@ function childOutline(doc: Document, id: NodeId): Point[] {
   const w = doc.get(id, 'width');
   const h = doc.get(id, 'height');
   const warp = doc.get(id, 'warp');
-  const local = warp && w > 0 && h > 0 ? warpOutline(warp).map((q) => ({ x: q.x * w, y: q.y * h })) : [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }];
+  const local = warp && w > 0 && h > 0 ? [...warpOutline(warp), ...(extrusionBack(warp) ?? [])].map((q) => ({ x: q.x * w, y: q.y * h })) : [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }];
   const angle = (doc.get(id, 'rotation') * Math.PI) / 180;
   if (angle === 0) return local.map((p) => ({ x: x + p.x, y: y + p.y }));
   const cos = Math.cos(angle);

@@ -54,7 +54,7 @@ export function colorAt(p: GradientPaint, t: number): Color {
  * samples its centre). An angular gradient's seam stays sharp; everything else
  * is smooth, so a modest grid scaled up looks right.
  */
-export function gradientPixels(p: GradientPaint, w: number, h: number, cols: number, rows: number): Uint8ClampedArray {
+export function gradientPixels(p: GradientPaint, w: number, h: number, cols: number, rows: number) {
   const out = new Uint8ClampedArray(cols * rows * 4);
   for (let j = 0; j < rows; j++) {
     const y = ((j + 0.5) / rows) * h;

@@ -7,6 +7,7 @@
 import { tr } from '#core';
 import type { Document } from '#core';
 import { embeddedFonts, embedFontFiles, embedGoogleFamilies, embedLocalFamily } from '../fonts.ts';
+import { libraryFamilyNames } from '../font-library.ts';
 import { fontTraits, type FontKind } from '../font-kinds.ts';
 import { pickFiles } from '../images.ts';
 import { switchLayout } from '../keyboard.ts';
@@ -43,7 +44,10 @@ function isBundled(family: string): boolean {
 
 /** Fonts were added to the page (embedded in the file): check these families again. */
 export function fontsChanged(families: readonly string[]): void {
-  for (const f of families) availability.delete(f);
+  for (const f of families) {
+    availability.delete(f);
+    weightCache.delete(f);
+  }
   installedCommon = null;
 }
 
@@ -185,7 +189,7 @@ export class FontPicker implements Field {
     this.button.disabled = value === null;
     const family = value === null ? '' : value === MIXED ? tr('Смешанное') : (this.options.label?.(value) ?? value);
     this.name.textContent = family;
-    this.name.style.fontFamily = value && value !== MIXED ? `"${value}", system-ui` : '';
+    // The open list shows each face. The chosen name stays in the panel's own type.
     const doc = this.doc();
     const single = typeof value === 'string' ? value : null;
     const inFile = !!single && embeddedFonts(doc).some((f) => f.family === single);
@@ -396,6 +400,7 @@ export class FontPicker implements Field {
         ...(this.options.first ?? []),
         [tr('Встроены в файл'), [...new Set(embeddedFonts(this.doc()).map((f) => f.family))]],
         [tr('В этом файле'), familiesInFile(this.doc())],
+        [tr('Сохранённые шрифты'), libraryFamilyNames()],
         [tr('Встроены в редактор'), ['Inter']],
         [tr('Установлены на компьютере'), systemFamilies ?? commonInstalled()],
       ];
@@ -575,26 +580,30 @@ export class WeightField implements Field {
     this.select = h('select', { class: 'field-select', 'aria-label': tr('Начертание'), title: tr('Начертание') });
     this.select.addEventListener('change', () => write(Number(this.select.value)));
     this.select.addEventListener('keydown', (e) => e.stopPropagation());
-    this.el = h('div', { class: 'field select-wrap' }, this.select);
+    this.el = h('div', { class: 'field select-wrap weight-select' }, this.select, h('span', { class: 'weight-chevron', 'aria-hidden': 'true' }, icon('chevronDown', 12)));
     this.refresh();
   }
 
   refresh(): void {
     const familyValue = this.readFamily();
     const family = typeof familyValue === 'string' ? familyValue : '';
+    const value = this.read();
     if (family !== this.family) {
       this.family = family;
       clear(this.select);
       const real = family ? realWeights(family) : new Set(Object.keys(WEIGHT_NAMES).map(Number));
       for (const [w, name] of Object.entries(WEIGHT_NAMES)) {
         const has = real.has(Number(w));
-        this.select.append(h('option', { value: w }, has ? `${name} ${w}` : tr('{0} {1} — имитация', name, w)));
+        this.select.append(h('option', { value: w, title: has ? `${name} ${w}` : tr('{0} {1} — имитация', name, w) }, has ? name : tr('{0} — имитация', name)));
       }
     }
-    const value = this.read();
+    this.select.querySelector('[data-current-weight]')?.remove();
+    if (typeof value === 'number' && !Object.hasOwn(WEIGHT_NAMES, value)) {
+      this.select.append(h('option', { value: String(value), 'data-current-weight': '' }, String(value)));
+    }
     this.select.disabled = value === null;
     mixedOption(this.select, value === MIXED);
-    this.select.value = value === null ? '' : value === MIXED ? '__mixed' : String(Math.round(value / 100) * 100);
+    this.select.value = value === null ? '' : value === MIXED ? '__mixed' : String(value);
   }
 }
 

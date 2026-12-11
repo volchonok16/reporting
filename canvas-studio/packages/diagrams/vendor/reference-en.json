@@ -1,4 +1,8 @@
 {
+"Обе формы работают в одном файле: ⟨c⟩ и ⟨c⟩ или ⟨c⟩ и ⟨c⟩.": "Both forms work in the same file: ⟨c⟩ and ⟨c⟩, or ⟨c⟩ and ⟨c⟩.",
+"Дополнительные связи": "Additional links",
+"Добавьте уникальный ID в конце строки каждого связанного узла. Напишите дополнительную связь отдельной строкой. Пунктирная стрелка ведёт к существующему потомку. Его положение задаёт основной родитель по отступу.": "Add a unique ID at the end of each linked node’s line. Write the additional link on a separate line. A dashed arrow points to the existing child, whose primary parent and position come from indentation.",
+"В «Экспорт» → Excel (.xlsx) лист «Узлы» — строка на блок: ID, название, основной родитель, уровень, примечание и путь, где каждое звено в своём столбце «Звено 1», «Звено 2» и дальше. Лист «Связи» — строка на основную или дополнительную линию. Лист «Как заполнить» описывает сам файл.": "Under Export → Excel (.xlsx), the Nodes sheet has one row per block: ID, name, primary parent, level, note, and the path with each step in its own column, Step 1, Step 2 and so on. The Links sheet has one row per primary or additional connection. The How to fill in sheet describes the file.",
 "Радиальная диаграмма": "Radial diagram",
 "Уровень — Tab или 4 пробела. Первая строка — корень. Больший отступ — ветка от строки выше.": "A level is Tab or 4 spaces. The first line is the root. A deeper indent is a branch of the line above.",
 "Структура": "Structure",
@@ -299,5 +303,7 @@
 "На схеме подписано «N/5 · слово». Так видно, где опыт проседает (мало кружков / красно-оранжевый) и где хорошо (зелёный).": "The diagram says “N/5 · word”. So you see where the experience sags (few circles / red-orange) and where it is good (green).",
 "⟨c⟩ — колонка пути слева направо.": "⟨c⟩ — a column of the journey, left to right.",
 "⟨c⟩ — канал/экран; ⟨c⟩ — что в голове; ⟨c⟩ — барьер.": "⟨c⟩ — a channel/screen; ⟨c⟩ — what is on their mind; ⟨c⟩ — a barrier.",
-"⟨c⟩…⟨c⟩ — настроение (см. выше).": "⟨c⟩…⟨c⟩ — the mood (see above)."
+"⟨c⟩…⟨c⟩ — настроение (см. выше).": "⟨c⟩…⟨c⟩ — the mood (see above).",
+  "Двойной щелчок по узлу сворачивает или раскрывает его ветвь. Внешние связи скрытых узлов временно ведут к заголовку ветви.": "Double-click a node to collapse or expand its branch. External links to hidden nodes temporarily lead to the branch header.",
+  "«Скачать образец» в разделе «Импорт» сохраняет одну плоскую таблицу под текущий тип схемы, не только для карт. «Импортировать Excel» открывает её отдельной схемой. Файл с листами «Узлы» и «Связи» по-прежнему открывается как карта.": "“Download a sample” in Import saves one flat sheet for the diagram that is open, not only for maps. “Import Excel” opens it as a separate diagram. A file with Nodes and Links sheets still opens as a map."
 }

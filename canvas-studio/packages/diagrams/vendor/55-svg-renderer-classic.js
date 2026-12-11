@@ -163,6 +163,7 @@ function generateClassicSVG(root, options) {
             path.setAttribute('stroke-linecap', 'round');
             path.setAttribute('opacity', '0.9');
             path.setAttribute('pointer-events', 'none');
+            tagTreeEdge(path, node, child);
             linesGroup.appendChild(path);
 
             if (child.level === 1) {
@@ -173,6 +174,7 @@ function generateClassicSVG(root, options) {
                 dot.setAttribute('fill', child.color);
                 dot.setAttribute('opacity', '0.95');
                 dot.setAttribute('pointer-events', 'none');
+                tagTreeEdge(dot, node, child);
                 linesGroup.appendChild(dot);
             }
 
@@ -180,6 +182,7 @@ function generateClassicSVG(root, options) {
         }
     }
     drawLines(root);
+    drawExtraTreeLinks(root, linesGroup, true);
 
     function drawNodes(node) {
         const left = node.x - node.width / 2;
@@ -193,6 +196,8 @@ function generateClassicSVG(root, options) {
         const g = document.createElementNS(svgNS, 'g');
         g.setAttribute('class', 'mm-node');
         g.setAttribute('data-node-id', String(nodeId));
+        g.setAttribute('data-tree-node', String(node.sourceLine));
+        if (node.collapsed) g.setAttribute('data-tree-collapsed', 'true');
         nodesGroup.appendChild(g);
 
         const rect = appendClassicPill(svgNS, g, {

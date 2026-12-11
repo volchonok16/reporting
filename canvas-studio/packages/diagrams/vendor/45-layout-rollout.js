@@ -2,16 +2,19 @@
  * Компоновка роллаута: колонки-фазы, карточки, легенда ролей.
  * Цвета ролей задаёт палитра темы в svg-renderer.
  */
-function layoutRollout(data) {
+function layoutRollout(data, options) {
     if (!data || !data.phases || !data.phases.length) {
         return { phases: [], roles: [], width: 0, height: 0, title: '' };
     }
 
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('rollout', options && options.spacingScale)
+        : 1;
     const pad = 20;
     const titleH = 68;
     const axisH = 22;
-    const colW = 200;
-    const colGap = 14;
+    const colW = Math.max(96, Math.round(200 * columnScale));
+    const colGap = Math.max(6, Math.round(14 * columnScale));
     const headerH = 44;
     const cardGap = 8;
     const wrapName = (name, maxW, fs) => (typeof wrapTextLines === 'function'

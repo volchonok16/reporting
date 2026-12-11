@@ -1,13 +1,9 @@
-// Code layers (Figma's code layers): a frame holding an HTML document — markup,
-// <style> and <script> — whose layers are made from the code. The code runs in
-// the HTML import's sandbox (an opaque origin: it cannot reach the editor, its
-// cookies or its storage), only in the browser of the person who edits it; what
-// it draws comes back as ordinary layers, so the canvas, export and the others
-// in the file see layers, and nobody else's browser runs the code. «Запустить»
-// opens the live page, where its scripts work and its buttons can be pressed.
+// Code layers render local HTML and CSS in the HTML import sandbox. The
+// captured result is stored as ordinary editable layers.
 
 import { tr, type NodeId } from '#core';
 import type { Editor } from './editor.ts';
+import { createPreparer } from './html-import/prepare.ts';
 import { HtmlImportBuilder } from './html-import/build.ts';
 import { capturePage, renderPage } from './html-import/sandbox.ts';
 
@@ -18,24 +14,11 @@ export const SAMPLE_CODE = `<style>
     background: linear-gradient(135deg, #eef0ff, #ffffff); }
   h1 { margin: 0; font-size: 22px; }
   p { margin: 0; color: #555; font-size: 14px; }
-  button { align-self: flex-start; padding: 10px 16px; border: 0; border-radius: 8px;
-    background: #4f5bd5; color: #fff; font-size: 14px; }
 </style>
 <div class="card">
   <h1>Код-слой</h1>
-  <p id="note">Слои внутри собраны из этого кода.</p>
-  <button id="go">Нажато: 0</button>
-</div>
-<script>
-  let n = 0;
-  document.getElementById('go').onclick = () => { n++; document.getElementById('go').textContent = 'Нажато: ' + n; };
-  document.getElementById('note').textContent = 'Собрано ' + new Date().toLocaleDateString('ru-RU');
-</script>`;
-
-/** The page as the sandbox gets it: the frame's size is the viewport. */
-function page(code: string): string {
-  return /<html[\s>]/i.test(code) ? code : `<!doctype html><html><head><meta charset="utf-8"></head><body>${code}</body></html>`;
-}
+  <p>Слои внутри собраны из этого кода.</p>
+</div>`;
 
 /** Builds in progress: a newer edit makes an older result void. */
 const running = new Map<NodeId, number>();
@@ -45,7 +28,7 @@ let counter = 0;
 export const lastBuild = new Map<NodeId, { ok: boolean; text: string }>();
 
 /**
- * Runs the layer's code in a hidden sandbox at the layer's size and puts what
+ * Renders the layer's markup in a hidden sandbox at the layer's size and puts what
  * it draws inside the layer, instead of what was there. Not an undo step: the
  * code is (undoing it builds the layers again).
  */
@@ -61,7 +44,7 @@ export async function buildCodeLayer(editor: Editor, id: NodeId): Promise<void> 
   host.style.cssText = 'position:fixed;left:-20000px;top:0;width:0;height:0;overflow:hidden;pointer-events:none';
   document.body.append(host);
   try {
-    const frame = await renderPage(host, page(code), w, h);
+    const frame = await renderPage(host, await createPreparer([], null).prepareHtml(code, ''), w, h);
     const result = await capturePage(frame, { delay: 150, scroll: false, simplify: true, expand: false, autoLayout: false, spacers: false, name: '' }, () => {});
     if (running.get(id) !== token || !d.store.isAlive(id) || d.get(id, 'code') !== code) return;
     let count = 0;
@@ -165,7 +148,7 @@ export async function runCodeLayer(editor: Editor, id: NodeId): Promise<void> {
   document.body.append(overlay);
   x.focus();
   try {
-    await renderPage(host, page(code), w, h);
+    await renderPage(host, await createPreparer([], null).prepareHtml(code, ''), w, h);
   } catch (err) {
     host.textContent = tr('Код не запустился: {0}', (err as Error).message);
   }

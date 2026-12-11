@@ -5,15 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>Симметрика</title>
-    <meta name="description" content="Макеты и прототипы, презентации, доски для обсуждений и схемы по тексту — в браузере, для всей команды. Импорт файлов Figma и PowerPoint." />
+    <meta name="description" content="Макеты и прототипы, презентации, доски и схемы по тексту. Совместная работа в браузере и приложении для macOS. Установка в контуре организации по запросу." />
     <!-- The card of a link in messengers and social networks (Telegram, Max, VK…): og.png is shot from landing/og-source.html. -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Симметрика" />
     <meta property="og:locale" content="ru_RU" />
     <meta property="og:url" content="https://simmetrika.online/" />
     <meta property="og:title" content="Симметрика — общее место для идей, схем и макетов" />
-    <meta property="og:description" content="Макеты и прототипы, презентации, доски для обсуждений и схемы по тексту — в браузере, для всей команды. Макет по описанию, импорт Figma и PowerPoint." />
-    <meta property="og:image" content="https://simmetrika.online/apps/web/landing/og.png?v=2" />
+    <meta property="og:description" content="Макеты и прототипы, презентации, доски и схемы по тексту. Совместная работа в браузере и приложении для macOS. Установка в контуре организации по запросу." />
+    <meta property="og:image" content="https://simmetrika.online/apps/web/landing/og.png?v=5" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Симметрика: редактор макетов и презентаций" />
@@ -60,7 +60,10 @@
         <p class="boot-text">Загрузка…</p>
         <!-- Skeletons: the layout that is coming, grey (FEAT: skeleton screens). -->
         <div class="boot-skel boot-editor" aria-hidden="true">
+          <div class="bs-rail"><i></i><i></i><i></i><i></i></div>
+          <div class="bs-file"><i class="bs-pill bs-wide"></i></div>
           <div class="bs-top"><i class="bs-pill"></i><i class="bs-pill bs-wide"></i><i class="bs-pill"></i></div>
+          <div class="bs-actions"><i class="bs-pill"></i><i class="bs-pill"></i></div>
           <div class="bs-left"><i class="bs-tabs"></i><i class="bs-head"></i><i class="bs-row"></i><hr /><i class="bs-row"></i><i class="bs-row"></i><i class="bs-row"></i><i class="bs-row"></i><i class="bs-row"></i><i class="bs-row"></i></div>
           <div class="bs-canvas"><i class="bs-dock"></i></div>
           <div class="bs-right"><i class="bs-tabs"></i><i class="bs-head"></i><i class="bs-field"></i><i class="bs-field"></i><hr /><i class="bs-head"></i><i class="bs-field"></i><hr /><i class="bs-head"></i><i class="bs-field"></i><i class="bs-field"></i></div>
@@ -70,15 +73,73 @@
           <div class="bs-main"><i class="bs-title"></i><div class="bs-grid"><div><i class="bs-thumb"></i><i class="bs-line"></i></div><div><i class="bs-thumb"></i><i class="bs-line"></i></div><div><i class="bs-thumb"></i><i class="bs-line"></i></div><div><i class="bs-thumb"></i><i class="bs-line"></i></div><div><i class="bs-thumb"></i><i class="bs-line"></i></div><div><i class="bs-thumb"></i><i class="bs-line"></i></div></div></div>
         </div>
         <div class="boot-skel boot-landing" aria-hidden="true">
-          <div class="bl-header"><i class="bl-logo"></i><div class="bl-nav"><i></i><i></i><i></i><i></i><i></i><i></i></div><i class="bl-cta"></i></div>
+          <div class="bl-header"><i class="bl-logo"></i><div class="bl-nav"><i></i><i></i><i></i><i></i><i></i><i></i></div><i class="bl-menu"></i><i class="bl-cta"></i></div>
           <div class="bl-hero">
             <div class="bl-text"><i class="bl-badge"></i><i class="bl-h1"></i><i class="bl-h1 bl-mid"></i><i class="bl-h1"></i><i class="bl-h1 bl-short"></i><i class="bl-p"></i><i class="bl-p"></i><i class="bl-p bl-short"></i><div class="bl-buttons"><i></i><i></i></div></div>
             <i class="bl-shot"></i>
           </div>
         </div>
       </div>
+      <template id="cs-startup-failure">
+        <main style="max-width:38rem;margin:10vh auto;padding:0 1.25rem">
+          <p role="alert">Не удалось загрузить Симметрику. Проверьте подключение или обновите кэш интерфейса.</p>
+          <p><a data-recover>Восстановить загрузку</a></p>
+          <button type="button" data-copy>Скопировать сведения</button>
+          <textarea data-diagnostics rows="4" aria-label="Сведения о запуске" readonly hidden></textarea>
+          <p data-status role="status"></p>
+        </main>
+      </template>
       <noscript>Для работы редактора нужен JavaScript.</noscript>
     </div>
-    <script type="module" src="/apps/web/src/main.ts"></script>
+    <script>
+      // The module graph can fail before main.ts runs, so recovery starts in the page itself.
+      if (document.querySelector('meta[name="cs-build"]')) {
+        var retriedStartup = new URLSearchParams(location.search).has('recovered');
+        function onStartupError(event) {
+          if (event.target !== document.getElementById('cs-entry')) return;
+          recoverStartup();
+        }
+        function recoverStartup() {
+          window.removeEventListener('error', onStartupError, true);
+          window.removeEventListener('cs-module-error', recoverStartup);
+          var current = new URL(location.href);
+          var recovery = new URL('/recover.html', current);
+          current.searchParams.delete('recovered');
+          recovery.hash = new URLSearchParams({ return: current.pathname + current.search + current.hash }).toString();
+          if (!retriedStartup && navigator.onLine && 'serviceWorker' in navigator) {
+            recovery.searchParams.set('auto', '1');
+            location.replace(recovery.href);
+            return;
+          }
+          var failure = document.getElementById('cs-startup-failure').content.cloneNode(true);
+          failure.querySelector('[data-recover]').href = recovery.href;
+          var details = failure.querySelector('[data-diagnostics]');
+          var status = failure.querySelector('[data-status]');
+          failure.querySelector('[data-copy]').addEventListener('click', async function () {
+            var build = document.querySelector('meta[name="cs-build"]').content;
+            var worker = 'serviceWorker' in navigator ? navigator.serviceWorker.controller : null;
+            details.value = [
+              'Сборка: ' + (/^[0-9a-f]{12}$/.test(build) ? build : 'не определена'),
+              'Этап: загрузка модулей редактора',
+              'Сервис-воркер: ' + (worker ? worker.state : 'не управляет страницей'),
+              'Повтор запуска: ' + (retriedStartup ? 'да' : 'нет'),
+            ].join('\n');
+            try {
+              await navigator.clipboard.writeText(details.value);
+              status.textContent = 'Сведения скопированы.';
+            } catch {
+              details.hidden = false;
+              details.focus();
+              details.select();
+              status.textContent = 'Скопируйте выделенный текст.';
+            }
+          });
+          document.getElementById('app').replaceChildren(failure);
+        }
+        window.addEventListener('error', onStartupError, true);
+        window.addEventListener('cs-module-error', recoverStartup);
+      }
+    </script>
+    <script type="module" src="/apps/web/src/main.ts" id="cs-entry"></script>
   </body>
 </html>

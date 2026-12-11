@@ -1,24 +1,30 @@
+import { askText } from './dialog.ts';
+import { exportAction } from './export-controls.ts';
 // Right panel (spec 5.2): properties of the selection, grouped in sections.
 // "Position and size" is always first and keeps constraints visible (FR-UI-004).
 
+import { buildSlideDataChartSection } from './slide-data-chart.ts';
 import { buildCellTextSection, buildTableSection } from './table-ui.ts';
 import { tr } from '#core';
-import { layersOver } from '#render';
-import { colorToHex, DEV_STATUS_LABELS, exportScaleLabel, isFrameLike, parseExportScale, rgba, type DevStatus, solid, valueEquals, type Color, type Effect, type ExportSetting, type BlendMode, type GridTrack, type LayoutGrid, type Document, type NodeId, type NodeProps, type Paint, type PropKey, type TextRunStyle, type Sizing, type Transaction, type Warp, type EllipseArc, type HandleMirror, type RepeatSettings, type BrushKind, SHAPE_TYPES } from '#core';
+import { isSlides } from '../slides.ts';
+import { extrusionPaint, layerPicture, layersOver } from '#render';
+import { colorToHex, DEV_STATUS_LABELS, exportScaleLabel, isFrameLike, parseExportScale, rgba, type DevStatus, solid, valueEquals, type Color, type Effect, type ExportSetting, type BlendMode, type GridTrack, type LayoutGrid, type Document, type LetterSpacing, type LineHeight, type NodeId, type NodeProps, type Paint, type PropKey, type TextRunStyle, type Sizing, type Transaction, type Warp, type EllipseArc, type HandleMirror, type RepeatSettings, type BrushKind, SHAPE_TYPES } from '#core';
 import { applyMirror, vertexMirror } from '#geometry';
 import { DEFAULT_EXPORT, packExports, renderExports } from '../exporter.ts';
 import { fontAbilities } from '../font-features.ts';
 import { flipTextOnPath, takeTextOffPath } from '../text-on-path.ts';
 import { variantSetOf } from '../multi-edit.ts';
-import { MIXED_RUN, nodePaths, placeInGrid, type RunKey } from '#layout';
-import { defaultWarp, isometricCorners } from '#geometry';
+import { MIXED_RUN, letterSpacingPx, lineHeightPx, nodePaths, placeInGrid, type RunKey } from '#layout';
+import { canExtrude, defaultWarp, isConvexQuad, isometricCorners, perspectiveThickness, rotatePerspective, withPerspectiveCorners } from '#geometry';
 import { buildCodeLayer, lastBuild, runCodeLayer } from '../code-layer.ts';
 import type { AlignEdge, Editor, EditorGesture, PickedProperty } from '../editor.ts';
-import { defaultGrid, isThemePageBackground, round2, shownPageBackground, themePageBackground } from '../editor.ts';
+import { formatLetterSpacing, letterSpacingFromText, lineHeightFromText, nudgeLetterSpacing, nudgeLineHeight } from '../batch-styles.ts';
+import { defaultGrid, isThemePageBackground, round2, themePageBackground } from '../editor.ts';
 import { FontPicker, TextStyleButtons, WeightField } from './font-picker.ts';
 import { buildPaintItem, type PaintHost } from './paint-editor.ts';
+import { replaceImageUses } from './replace-image-uses.ts';
 import { ContextMenu } from './context-menu.ts';
-import { h, helpLink, icon, clear, download } from './dom.ts';
+import { h, helpLink, icon, clear, download, panelAction, selectionPreview } from './dom.ts';
 import { formatShortcut, IS_MAC } from '../keyboard.ts';
 import {
   AlignGrid,
@@ -26,6 +32,7 @@ import {
   CheckboxField,
   ColorField,
   MIXED,
+  MetricField,
   NumberField,
   SegmentedField,
   SelectField,
@@ -59,9 +66,6 @@ const WEIGHTS = [
   { value: '900', label: 'Black 900' },
 ] as const;
 
-/** Last quick-export format, kept for the session. */
-let quickPreset = 'PNG 2x';
-
 /** Which help article explains a panel section (by its title, in the current language). */
 let HELP_BY_TITLE: Map<string, string> | null = null;
 function helpArticleFor(title: string): string | null {
@@ -69,12 +73,13 @@ function helpArticleFor(title: string): string | null {
     (
       [
         ['Секция', 'frames'], ['Позиция и размер', 'constraints'], ['Размер', 'auto-layout'], ['Адаптивная раскладка', 'auto-layout'], ['Слой', 'layers'],
-        ['Булева операция', 'shapes'], ['Вектор', 'shapes'], ['Концы линии', 'shapes'], ['Звезда', 'shapes'], ['Многоугольник', 'shapes'],
-        ['Текст', 'text'], ['Типографика', 'text'], ['Заливка', 'fills'], ['Обводка', 'fills'], ['Цвет', 'fills'], ['Эффекты', 'effects'], ['Искажение', 'warp'],
+        ['Булева операция', 'shapes'], ['Векторный контур', 'shapes'], ['Концы линии', 'shapes'], ['Звезда', 'shapes'], ['Многоугольник', 'shapes'],
+        ['Текст', 'text'], ['Типографика', 'text'], ['Заливка', 'fills'], ['Обводка', 'fills'], ['Цвет', 'fills'], ['Эффекты', 'effects'], ['Искажение слоя', 'warp'],
         ['Сетки', 'layout-grids'], ['Сетки колонок', 'layout-grids'], ['Экспорт', 'export'], ['Переменные', 'variables-basics'], ['Страница', 'variables-theme'],
         ['Использование', 'styles'], ['Стили', 'styles'], ['Стили цвета', 'styles'], ['Стили текста', 'styles'], ['Стили эффектов', 'styles'], ['Стили сеток', 'styles'],
         ['Копия компонента', 'components'], ['Компонент', 'components'], ['Набор вариантов', 'variants'], ['Свойства компонента', 'component-props'], ['Свойство компонента', 'component-props'], ['Слой копии компонента', 'components'],
-        ['Код', 'dev-mode'], ['Готово к разработке', 'dev-mode'], ['Аннотации', 'annotations'], ['Замер', 'annotations'], ['Аннотации и замеры', 'annotations'], ['Взаимодействия', 'prototype-actions'], ['Потоки', 'prototype'], ['Просмотр', 'prototype'], ['Прокрутка', 'prototype-actions'],
+        ['Код', 'dev-mode'], ['Готово к разработке', 'dev-mode'], ['Аннотации', 'annotations'], ['Замер', 'annotations'], ['Аннотации и замеры', 'annotations'], ['Взаимодействия', 'prototype-actions'], ['Сценарии просмотра', 'prototype'], ['Начальный экран сценария', 'prototype'], ['Просмотр', 'prototype'], ['Прокрутка', 'prototype-actions'],
+        ['Согласования', 'approval'],
       ] as const
     ).map(([t, id]) => [tr(t), id]),
   );
@@ -87,6 +92,8 @@ export class PropertiesPanel {
   private readonly canvas: CanvasView;
   private fields: Field[] = [];
   private signature = '';
+  private layerExpanded = false;
+  private autoLayoutExpanded = true;
   /** Bumped on every update of the "Code" tab: it is rebuilt each time. */
   private codeTick = 0;
   private scrub: { gesture: EditorGesture; start: Map<string, number> } | null = null;
@@ -97,10 +104,12 @@ export class PropertiesPanel {
   /** Selected gradient stop while editing a style's gradient (styles have no canvas handles). */
   private styleStop = 0;
   /** Opens the variables table; set by the app. */
+  onPreviewMode: VariableUiHost['previewMode'];
+  onColorMatches: (variable: NodeId) => void = () => {};
   openVariables: (variable?: NodeId) => void = () => {};
   /** Opens the prototype viewer at a screen (null: where presenting would start); set by the app. */
   present: (start: NodeId | null, newTab?: boolean) => void = () => {};
-  /** «Тестирование на людях…»; set by the app. */
+  /** «Юзабилити-тесты…»; set by the app. */
   userTests: () => void = () => {};
   /** Asks for a hyperlink of the selected text; set by the app. */
   editLink: () => void = () => {};
@@ -117,7 +126,9 @@ export class PropertiesPanel {
     this.el = h('aside', { class: 'panel properties-panel', 'aria-label': tr('Свойства') });
     editor.events.on('selection', (sel) => {
       if (sel.length > 0) this.editingStyle = null;
-      this.allSelectionColors = false;
+      this.selectionColorsExpanded = false;
+      this.selectionFontsExpanded = false;
+      this.exportExpanded = null;
       this.update();
     });
     editor.events.on('gradient', () => this.update());
@@ -205,10 +216,14 @@ export class PropertiesPanel {
       cancelAnimationFrame(this.updateFrame);
       this.updateFrame = 0;
     }
-    const sig = this.computeSignature();
+    const body = this.computeSignature();
+    const sig = `${body}|fr:${this.fileReviewMark}`;
     if (sig !== this.signature) {
+      const enterReview = body.startsWith('approval') && !this.signature.startsWith('approval');
       this.signature = sig;
+      const scrollTop = this.el.scrollTop;
       this.build();
+      this.el.scrollTop = enterReview ? 0 : scrollTop;
     } else {
       for (const f of this.fields) f.refresh();
     }
@@ -221,11 +236,12 @@ export class PropertiesPanel {
   }
 
   private computeSignature(): string {
+    if (!this.editingStyle && this.editor.prototype.mode === 'approval') return 'approval';
     const d = this.editor.doc;
     if (this.editingStyle && !d.store.isAlive(this.editingStyle)) this.editingStyle = null;
     const style = this.editingStyle;
     if (style) {
-      return ['style', style, d.get(style, 'styleType'), paintShape(d.get(style, 'fills')), d.get(style, 'effects').map((e) => e.type + (e.visible ? 1 : 0)).join(','), d.get(style, 'lineHeight').unit, d.get(style, 'layoutGrids').map((g) => `${g.pattern}${g.pattern === 'GRID' ? '' : g.alignment}${g.visible ? 1 : 0}`).join(',')].join(':');
+      return ['style', style, d.get(style, 'styleType'), paintShape(d.get(style, 'fills')), d.get(style, 'effects').map((e) => e.type + (e.visible ? 1 : 0)).join(','), d.get(style, 'layoutGrids').map((g) => `${g.pattern}${g.pattern === 'GRID' ? '' : g.alignment}${g.visible ? 1 : 0}`).join(',')].join(':');
     }
     if (this.editor.prototype.mode === 'prototype') return prototypeSignature(this.editor);
     // The code follows every change of the selected layer: rebuilt each time.
@@ -237,7 +253,7 @@ export class PropertiesPanel {
     const stage = this.stageSlide();
     if (stage) return `slide:${stage}:${paintShape(d.get(stage, 'fills'))}:${JSON.stringify(d.get(stage, 'slide'))}:${d.styles().length}`;
     if (ids.length === 0) return `page:${this.editor.pageId}:${d.collections().map((c) => `${c}:${d.get(c, 'modes').length}:${d.children(c).length}`).join(',')}:${d.styles().map((id) => `${id}${JSON.stringify(d.store.record(id)?.props)}`).join(',')}`;
-    return builder + ids
+    return builder + `focus:${this.editor.focusFrame ?? ''}|` + ids
       .map((id) => {
         const parent = d.parent(id);
         return [
@@ -262,9 +278,9 @@ export class PropertiesPanel {
           d.get(id, 'effects').map((e) => e.type + (e.visible ? 1 : 0) + (e.type === 'NOISE' ? (e.noiseType ?? '') : '')).join(','),
           d.get(id, 'isMask') ? 'mask' : '',
           d.get(id, 'repeat')?.kind ?? '',
+          d.get(id, 'breakpoint')?.set ?? '',
+          d.get(id, 'layoutMode') !== 'NONE' && d.children(id).some((child) => d.get(child, 'visible') && d.get(child, 'positioning') === 'AUTO') ? 'flow-children' : '',
           this.editor.scaleMode ? 'scale' : '',
-          this.allSelectionColors ? 'all-colors' : '',
-          this.allSelectionFonts ? 'all-fonts' : '',
           this.editor.vectorEdit?.id === id && this.editor.vectorEdit.selected.length > 0 ? 'points' : '',
           this.editor.vectorEdit?.id === id && this.editor.vectorEdit.tool === 'eraser' ? 'eraser' : '',
           this.editor.vectorEdit?.id === id && this.editor.vectorEdit.tool === 'width' ? `width${this.editor.widthSelection}` : '',
@@ -272,7 +288,6 @@ export class PropertiesPanel {
             const warp = d.get(id, 'warp');
             return warp ? `${warp.type}${warp.type === 'CYLINDER' ? warp.axis : ''}${this.editor.warpEdit === id ? '*' : ''}` : '';
           })(),
-          d.get(id, 'lineHeight').unit,
           d.get(id, 'sizingH').mode,
           d.get(id, 'sizingV').mode,
           // Component structure: rebuild when links, properties or variants change.
@@ -317,11 +332,27 @@ export class PropertiesPanel {
   openPlayground: (() => void) | null = null;
   /** «Согласование» (other editors, item 9) for a frame with a status; set by the app (statuses live on the server). */
   approvalSection: ((section: (title: string, ...actions: HTMLElement[]) => HTMLElement, ids: NodeId[]) => void) | null = null;
+  /** «Согласования» of the whole file; set by the app. */
+  fileReviewSection: ((body: HTMLElement) => void) | null = null;
+  /** Included in the panel signature so the tab's dot follows the round. */
+  private fileReviewMark = '';
+  fileReviewStatus: 'REVIEW' | 'APPROVED' | 'CHANGES' | null = null;
+
+  setFileReview(mark: string, status: 'REVIEW' | 'APPROVED' | 'CHANGES' | null): void {
+    if (mark === this.fileReviewMark && status === this.fileReviewStatus) return;
+    this.fileReviewMark = mark;
+    this.fileReviewStatus = status;
+    this.rebuild();
+  }
 
   /** Statuses changed: the panel is built again for the same selection. */
   refreshApprovals(): void {
     this.rebuild();
   }
+
+  slideSettings: ((body: HTMLElement) => void) | null = null;
+
+  slideExport: ((body: HTMLElement) => void) | null = null;
 
   private slideSectionFn: ((section: (title: string, ...actions: HTMLElement[]) => HTMLElement, ids: NodeId[]) => void) | null = null;
 
@@ -342,6 +373,11 @@ export class PropertiesPanel {
     clear(this.el);
     this.fields = [];
     this.buildTabs();
+    if (this.editor.prototype.mode === 'approval' && !this.editingStyle && this.reviewsFile()) {
+      const body = this.section(tr('Согласования'));
+      this.fileReviewSection?.(body);
+      return;
+    }
     if (this.editor.prototype.mode === 'prototype' && !this.editingStyle) {
       buildPrototypePanel({ editor: this.editor, section: (title, ...actions) => this.section(title, ...actions), present: (start, newTab) => this.present(start, newTab), userTests: () => this.userTests() });
       return;
@@ -354,9 +390,20 @@ export class PropertiesPanel {
       this.buildStyleEditor(this.editingStyle);
       return;
     }
+    if (this.slideSettings) this.slideSettings(this.section(tr('Презентация')));
+    this.buildDesign();
+    if (this.slideExport) {
+      const body = this.section(tr('Экспорт презентации'));
+      body.parentElement!.classList.add('export-section');
+      this.slideExport(body);
+    }
+  }
+
+  private buildDesign(): void {
     const ids = this.ids;
+    const presentation = isSlides(this.editor.doc);
     // A presentation's slide on show with nothing selected: the slide's own settings, as in Figma Slides (FEAT-165).
-    const stage = this.stageSlide();
+    const stage = this.stageSlide() ?? (presentation && ids.length === 1 && this.editor.isSlide(ids[0]!) ? ids[0]! : null);
     if (stage) {
       this.slideSection?.((title, ...actions) => this.section(title, ...actions), [stage]);
       this.buildPaints([stage], 'fills', tr('Фон слайда'));
@@ -365,37 +412,43 @@ export class PropertiesPanel {
     }
     if (ids.length === 0) {
       this.buildPage();
+      const previous = this.el.lastElementChild;
       buildLocalStyles(this.stylesHost());
+      const styles = previous?.nextElementSibling;
+      if (styles) {
+        const local = this.foldout('page-styles', tr('Локальные стили'));
+        local.append(styles);
+        this.el.append(local.parentElement!);
+      }
       return;
     }
     this.buildHeader(ids);
     this.approvalSection?.((title, ...actions) => this.section(title, ...actions), ids);
     this.slideSection?.((title, ...actions) => this.section(title, ...actions), ids);
+    if (presentation) buildSlideDataChartSection(this.editor, (title) => this.section(title), ids);
     buildTableSection(this.editor, (title, ...actions) => this.section(title, ...actions), ids);
     // Cells of a table (FEAT-170): the table places and sizes them — only their look is theirs.
     if (ids.every((id) => this.editor.isTableCell(id))) {
       buildCellTextSection(this.editor, (title, ...actions) => this.section(title, ...actions), ids, (f) => this.add(f));
       this.buildPaints(ids, 'fills', ids.length === 1 ? tr('Заливка ячейки') : tr('Заливка ячеек'));
-      this.buildExport(ids);
+      if (!presentation) this.buildExport(ids);
       return;
     }
     // Slices (step 9): an area to export — its place, its size, its export, nothing to look at.
     if (ids.every((id) => this.editor.doc.type(id) === 'SLICE')) {
       this.buildPosition(ids);
-      this.buildSizing(ids);
-      this.buildExport(ids);
+      if (!presentation) this.buildExport(ids);
       return;
     }
     const wholeTable = ids.length === 1 && !!this.editor.doc.get(ids[0]!, 'table');
     if (wholeTable) buildCellTextSection(this.editor, (title, ...actions) => this.section(title, ...actions), ids, (f) => this.add(f));
-    if (ids.length === 1) buildComponentSection(this.componentHost(), ids[0]!);
+    if (!presentation && ids.length === 1) buildComponentSection(this.componentHost(), ids[0]!);
     if (ids.every((id) => this.editor.doc.type(id) === 'SECTION')) this.buildSection();
-    if (ids.length === 1 && this.editor.doc.get(ids[0]!, 'code') !== null) this.buildCode(ids[0]!);
+    if (!presentation && ids.length === 1 && this.editor.doc.get(ids[0]!, 'code') !== null) this.buildCode(ids[0]!);
     // A slide is the paper (FEAT-165): its place and size come from the format and the order, not from here.
     const pinned = ids.every((id) => this.editor.isSlide(id));
     if (!pinned) this.buildPosition(ids);
-    this.buildAutoLayout(ids);
-    if (!pinned) this.buildSizing(ids);
+    this.buildAutoLayout(ids, pinned);
     this.buildAppearance(ids);
     this.buildShape(ids);
     if (this.editor.scaleMode) this.buildScale();
@@ -404,14 +457,29 @@ export class PropertiesPanel {
     this.buildPaints(ids, 'fills', wholeTable ? tr('Цвет линий') : tr('Заливка'));
     this.buildPaints(ids, 'strokes', tr('Обводка'));
     this.buildEffects(ids);
-    // Rare tools, a line each until used (UI-005): below what every layer has.
-    if (!pinned) this.buildRepeat(ids);
-    if (!pinned) this.buildBreakpoints(ids);
-    if (!pinned) this.buildWarp(ids);
+    if (!pinned) this.buildLayerOptions(ids, presentation);
     this.buildSelectionColors(ids);
     this.buildSelectionFonts(ids);
-    if (ids.every((id) => isFrameLike(this.editor.doc.type(id)))) this.buildLayoutGrids(ids);
-    this.buildExport(ids);
+    if (!presentation) {
+      if (ids.every((id) => isFrameLike(this.editor.doc.type(id)))) this.buildLayoutGrids(ids);
+      this.buildExport(ids);
+    }
+  }
+
+  private buildLayerOptions(ids: NodeId[], presentation: boolean): void {
+    const d = this.editor.doc;
+    const advanced = this.foldout('layer-options', tr('Дополнительные настройки слоя'));
+    advanced.parentElement!.classList.add('layer-options');
+    const build = (active: boolean, render: () => void) => {
+      if (presentation && !active) return;
+      const previous = this.el.lastElementChild;
+      render();
+      if (!active && previous?.nextElementSibling) advanced.append(previous.nextElementSibling);
+    };
+    build(ids.some((id) => d.get(id, 'repeat') !== null), () => this.buildRepeat(ids));
+    if (!presentation) build(ids.some((id) => d.get(id, 'breakpoint') !== null), () => this.buildBreakpoints(ids));
+    build(ids.some((id) => d.get(id, 'warp') !== null || d.children(id).some((child) => d.get(child, 'warp') !== null)), () => this.buildWarp(ids));
+    if (advanced.childElementCount > 0) this.el.append(advanced.parentElement!);
   }
 
   /** A code layer: its HTML, what the last build said, the live page, back to plain layers. */
@@ -420,12 +488,16 @@ export class PropertiesPanel {
     const d = editor.doc;
     const body = this.section(tr('Код'));
     const area = h('textarea', { class: 'code-input', spellcheck: false, rows: 14, 'aria-label': tr('HTML, CSS и JavaScript код-слоя') }) as HTMLTextAreaElement;
+    area.value = d.get(id, 'code') ?? '';
     const status = h('p', { class: 'hint small code-status', role: 'status' });
     let timer: ReturnType<typeof setTimeout> | null = null;
     const save = () => {
-      if (timer) clearTimeout(timer);
+      if (timer === null) return;
+      clearTimeout(timer);
       timer = null;
-      if (d.store.isAlive(id) && area.value !== d.get(id, 'code')) editor.commit(tr('Изменить код'), (tx) => tx.set(id, 'code', area.value));
+      if (!d.store.isAlive(id)) return;
+      const code = d.get(id, 'code');
+      if (code !== null && area.value !== code) editor.commit(tr('Изменить код'), (tx) => tx.set(id, 'code', area.value));
     };
     area.addEventListener('input', () => {
       status.textContent = tr('Соберётся, когда вы остановитесь…');
@@ -455,13 +527,12 @@ export class PropertiesPanel {
         if (!timer && area.value !== code) area.value = code;
         showStatus();
       },
-      dispose: () => {
-        if (timer) save();
-      },
+      dispose: save,
     };
     this.add(field);
     const off = editor.events.on('codeBuilt', (built) => built === id && showStatus());
     this.add({ el: status, refresh: () => {}, dispose: off });
+    showStatus();
     const button = (label: string, title: string, run: () => void) => h('button', { class: 'text-button', type: 'button', title, onclick: run }, h('span', {}, label));
     body.append(
       area,
@@ -509,11 +580,11 @@ export class PropertiesPanel {
     return [d.store.isAlive(main), countOverrides(d, id), exposedIn(d, id).join(','), set && d.type(set) === 'COMPONENT_SET' ? d.children(set).map((c) => d.get(c, 'name')).join(';') : '', JSON.stringify(d.get(id, 'propValues'))].join('|');
   }
 
-  /** Exports the selected layers: with `override` settings, else each layer's own (or PNG 1x). */
-  private async runExport(override?: ExportSetting[]): Promise<void> {
+  /** Exports the selected layers with the override, each layer's settings, or the default. */
+  private async runExport(override?: ExportSetting[], ids = this.ids): Promise<void> {
     const d = this.editor.doc;
     try {
-      const result = await renderExports(this.editor, this.canvas.renderer, this.ids, (id) => override ?? (d.get(id, 'exportSettings').length > 0 ? d.get(id, 'exportSettings') : [DEFAULT_EXPORT]));
+      const result = await renderExports(this.editor, this.canvas.renderer, ids, (id) => override ?? (d.get(id, 'exportSettings').length > 0 ? d.get(id, 'exportSettings') : [DEFAULT_EXPORT]));
       const packed = await packExports(this.editor, result);
       if (packed) download(packed.blob, packed.name);
       for (const note of result.notes) this.editor.toast(note);
@@ -522,19 +593,45 @@ export class PropertiesPanel {
     }
   }
 
+  private headerControls: { people: HTMLElement; share: HTMLElement; zoom: HTMLElement; spotlight: HTMLElement; presenter?: HTMLElement; slideshow?: HTMLElement } | null = null;
+
+  setHeaderControls(controls: NonNullable<PropertiesPanel['headerControls']>): void {
+    this.headerControls = controls;
+    this.rebuild();
+  }
+
   /** "Design", "Prototype" and "Code" tabs at the top of the panel (FR-PRT-001, FR-DEV). */
   private buildTabs(): void {
     if (this.editingStyle) return;
     const mode = this.editor.prototype.mode;
-    const tab = (value: 'design' | 'prototype' | 'code', label: string) => {
-      const b = h('button', { class: `panel-tab${mode === value ? ' active' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(mode === value) }, label);
+    const tab = (value: 'design' | 'prototype' | 'code' | 'approval', label: string) => {
+      const dot = value === 'approval' && this.fileReviewStatus ? h('i', { class: 'approval-dot', 'data-status': this.fileReviewStatus }) : null;
+      const b = h('button', { class: `panel-tab${mode === value ? ' active' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(mode === value) }, dot, label);
       b.addEventListener('click', () => this.editor.prototype.setMode(value));
       return b;
     };
-    const play = h('button', { class: 'icon-button panel-play', type: 'button', title: tr('Просмотр прототипа (Mod+Alt+Enter)').replace('Mod', /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'), 'aria-label': tr('Просмотр прототипа') }, icon('play', 14));
+    const play = h('button', { class: 'icon-button panel-play', type: 'button', title: tr('Просмотр прототипа (Mod+Alt+Enter)').replace('Mod', /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'), 'aria-label': tr('Просмотр прототипа') }, icon('play', 16));
     play.addEventListener('click', () => this.present(null));
-    const fold = h('button', { class: 'icon-button panel-fold', type: 'button', title: tr('Свернуть панель: останется панель над выделением'), 'aria-label': tr('Свернуть правую панель'), onclick: () => this.onFold() }, icon('panelRight', 14));
-    this.el.append(h('div', { class: 'panel-tabs', role: 'tablist' }, tab('design', tr('Дизайн')), tab('prototype', tr('Прототип')), tab('code', tr('Код')), play, fold));
+    const fold = h('button', { class: 'icon-button panel-fold', type: 'button', title: tr('Свернуть панель: останется панель над выделением'), 'aria-label': tr('Свернуть правую панель'), onclick: () => this.onFold() }, icon('panelRight', 16));
+    const tabs = h('div', { class: 'panel-mode-tabs', role: 'tablist' }, tab('design', tr('Дизайн')),
+      tab('prototype', tr('Прототип')), this.slideSection ? null : tab('code', tr('Код')),
+      this.reviewsFile() ? tab('approval', tr('Согласования')) : null);
+    const controls = this.headerControls;
+    if (controls) {
+      this.el.append(h('div', { class: 'inspector-header' },
+        h('div', { class: 'inspector-action-row' }, controls.people,
+          h('div', { class: 'inspector-actions' }, play, controls.presenter, controls.spotlight, controls.share, controls.slideshow, fold)),
+        h('div', { class: 'panel-tabs' }, tabs, controls.zoom),
+      ));
+      return;
+    }
+    this.el.append(h('div', { class: 'panel-tabs' }, tabs, play, fold));
+  }
+
+  /** A mockup or a presentation: the file can be sent for approval. */
+  private reviewsFile(): boolean {
+    const kind = this.editor.doc.get(this.editor.doc.rootId, 'fileKind');
+    return kind === 'DESIGN' || kind === 'SLIDES';
   }
 
   /** What the component sections need from the panel. */
@@ -554,11 +651,39 @@ export class PropertiesPanel {
   }
 
   private section(title: string, ...actions: HTMLElement[]): HTMLElement {
+    return this.createSection(title, null, actions);
+  }
+
+  private createSection(title: string, toggle: HTMLElement | null, actions: HTMLElement[]): HTMLElement {
     const body = h('div', { class: 'section-body' });
     // Explanations live in the help: a "?" next to the title opens the right article.
     const article = helpArticleFor(title);
-    const section = h('section', { class: 'panel-section' }, h('header', { class: 'section-header' }, h('h3', {}, title), ...(article ? [helpLink(article)] : []), ...actions), body);
+    const help = article ? helpLink(article) : null;
+    const section = h('section', { class: 'panel-section' }, h('header', { class: 'section-header' }, h('h3', {}, toggle ?? title), help, ...actions), body);
     this.el.append(section);
+    return body;
+  }
+
+  private collapsibleSection(
+    title: string, id: string, expanded: boolean, onToggle: (open: boolean) => void,
+    actions: HTMLElement[] = [], preview?: HTMLElement, onExpand?: () => void,
+  ): HTMLElement {
+    const toggle = h('button', {
+      class: 'section-fold', type: 'button', 'aria-controls': id,
+    }, h('span', { class: 'section-chevron', 'aria-hidden': 'true' }, icon('chevronRight', 12)), title, preview);
+    const body = this.createSection(title, toggle, actions);
+    body.id = id;
+    const setExpanded = (open: boolean) => {
+      toggle.setAttribute('aria-expanded', String(open));
+      body.hidden = !open;
+    };
+    toggle.addEventListener('click', () => {
+      expanded = !expanded;
+      onToggle(expanded);
+      setExpanded(expanded);
+      if (expanded) onExpand?.();
+    });
+    setExpanded(expanded);
     return body;
   }
 
@@ -596,7 +721,7 @@ export class PropertiesPanel {
   }
 
   private variableHost(): VariableUiHost {
-    return { editor: this.editor, openVariables: (v) => this.openVariables(v) };
+    return { editor: this.editor, openVariables: (v) => this.openVariables(v), previewMode: this.onPreviewMode };
   }
 
   /** Wraps a field with the "apply variable" control (FR-VAR-030). */
@@ -711,15 +836,15 @@ export class PropertiesPanel {
     const weight = this.add(new WeightField(read('fontFamily'), read('fontWeight'), (v) => this.set('fontWeight', v, tr('Стиль текста: начертание'))));
     const size = this.numberProp('fontSize', '', tr('Размер шрифта'), { min: 1, suffix: 'px', variable: 'fontSize' });
     const italic = this.add(new CheckboxField(tr('Курсив'), read('italic'), (v) => this.set('italic', v, tr('Стиль текста: курсив'))));
-    const [lhUnit, lhValue] = this.lineHeightFields();
-    const letter = this.add(
-      new NumberField({
-        label: 'A↔',
-        title: tr('Межбуквенный интервал, %'),
-        suffix: '%',
-        read: () => (d.store.isAlive(style) ? d.get(style, 'letterSpacing').value : null),
-        write: this.numberWriter(() => [style], (id) => d.get(id, 'letterSpacing').value, (tx, id, v) => tx.set(id, 'letterSpacing', { unit: d.get(id, 'letterSpacing').unit, value: v }), tr('Стиль текста: интервал')),
-      }),
+    const lh = this.lineHeightField(
+      () => (d.store.isAlive(style) ? d.get(style, 'lineHeight') : null),
+      (value) => this.set('lineHeight', value, tr('Межстрочный интервал')),
+      () => (d.store.isAlive(style) ? d.get(style, 'fontSize') : 16),
+    );
+    const letter = this.letterSpacingField(
+      () => (d.store.isAlive(style) ? d.get(style, 'letterSpacing') : null),
+      (value) => this.set('letterSpacing', value, tr('Межбуквенный интервал')),
+      () => (d.store.isAlive(style) ? d.get(style, 'fontSize') : 16),
     );
     const textCase = this.add(
       new SelectField(
@@ -763,8 +888,7 @@ export class PropertiesPanel {
       family.el,
       h('div', { class: 'grid-2' }, weight.el, size.el),
       italic.el,
-      h('div', { class: 'grid-2' }, lhUnit.el, this.bindable('lineHeight', lhValue).el),
-      h('div', { class: 'grid-2' }, this.bindable('letterSpacing', letter).el),
+      h('div', { class: 'grid-2' }, this.bindable('lineHeight', lh).el, this.bindable('letterSpacing', letter).el),
       h('div', { class: 'grid-2' }, textCase.el, decoration.el),
       caps.el,
       h(
@@ -785,8 +909,12 @@ export class PropertiesPanel {
     const color = this.add(
       new ColorField({
         title: tr('Фон холста'),
-        read: () => ({ color: shownPageBackground(d.get(page, 'backgroundColor')), opacity: 1 }),
-        write: (c) => this.editor.commit(tr('Фон холста'), (tx) => tx.set(page, 'backgroundColor', { ...c, a: 1 })),
+        read: () => {
+          const stored = d.get(page, 'backgroundColor');
+          const color = isThemePageBackground(stored) ? themePageBackground() : stored;
+          return { color: { ...color, a: 1 }, opacity: color.a };
+        },
+        write: (c, a) => this.editor.commit(tr('Фон холста'), (tx) => tx.set(page, 'backgroundColor', { ...c, a })),
       }),
     );
     const reset = h(
@@ -801,16 +929,10 @@ export class PropertiesPanel {
     body.append(h('div', { class: 'row' }, h('span', { class: 'row-label' }, tr('Фон')), color.el, reset));
     const rows = buildModeRows(this.variableHost(), [page], (f) => this.add(f));
     if (rows) body.append(h('div', { class: 'subsection-title' }, tr('Режимы переменных')), rows);
-    const count = d.collections().reduce((n, c) => n + d.children(c).length, 0);
-    const vars = this.section(
-      tr('Переменные'),
-      h('button', { class: 'icon-button', type: 'button', title: tr('Открыть таблицу переменных'), onclick: () => this.openVariables() }, icon('table')),
-    );
-    vars.append(
-      h('p', { class: 'hint small' }, count > 0 ? tr('Коллекций: {0}, переменных: {1}.', d.collections().length, count) : tr('Пока нет')),
-      h('button', { class: 'text-button wide', type: 'button', onclick: () => this.openVariables() }, icon('table', 14), h('span', {}, tr('Таблица переменных'))),
-    );
-
+    const variables = tr('Таблица переменных');
+    this.el.append(h('div', { class: 'page-inspector-tools' },
+      h('button', { class: 'text-button', type: 'button', onclick: () => this.openVariables() }, icon('table', 14), variables),
+    ));
   }
 
   private buildHeader(ids: NodeId[]): void {
@@ -839,6 +961,12 @@ export class PropertiesPanel {
     if (ids.length === 1) {
       const name = this.add(new TextField(tr('Имя слоя'), () => d.get(ids[0]!, 'name'), (v) => this.set('name', v, tr('Переименовать'))));
       header.append(name.el);
+    }
+    const focused = this.editor.focusFrame;
+    const focusTarget = ids.length === 1 ? this.editor.focusTargetOf(ids[0]!) : null;
+    if (!this.slideSection && (focused || focusTarget)) {
+      const label = focused ? tr('Вся страница') : tr('Фокус на фрейме');
+      header.append(h('button', { class: 'text-button', type: 'button', onclick: () => this.editor.setFocus(focused ? null : focusTarget) }, icon('fit', 14), h('span', {}, label)));
     }
     // Multi-edit variants (Q, as in Figma): at the top of the panel for a set, a variant or a layer in one.
     if (!d.readOnly && (this.editor.variantEdit || (ids.length > 0 && ids.every((id) => variantSetOf(d, id) === variantSetOf(d, ids[0]!)) && variantSetOf(d, ids[0]!)))) {
@@ -880,12 +1008,11 @@ export class PropertiesPanel {
     const editor = this.editor;
     const d = editor.doc;
     const body = this.section(tr('Позиция и размер'));
-    // Rare settings of this section (sizing limits, pinning to the parent) go into one folded block at its end.
-    const more = this.foldout('position-more', tr('Дополнительно'));
-    this.positionSlots = { body, more, details: more.parentElement! };
     // Layers of an instance take their geometry from the component (FR-CMP-030).
     const free = (id: NodeId) => !editor.inAutoLayout(id) && !editor.isInstanceLayer(id);
     const own = (id: NodeId) => !editor.isInstanceLayer(id);
+    const sizeTargets = (key: 'width' | 'height') =>
+      this.ids.filter((id) => own(id) && (key === 'width' || d.type(id) !== 'LINE'));
     const x = this.numberProp('x', 'X', tr('Позиция X относительно родителя'), { enabled: free });
     const y = this.numberProp('y', 'Y', tr('Позиция Y относительно родителя'), { enabled: free });
     const size = (key: 'width' | 'height') =>
@@ -895,11 +1022,11 @@ export class PropertiesPanel {
           title: key === 'width' ? tr('Ширина') : tr('Высота'),
           min: 0,
           read: () => {
-            const list = this.ids.filter((id) => !(key === 'height' && d.type(id) === 'LINE') && own(id));
+            const list = sizeTargets(key);
             return list.length === 0 ? null : common(list, (id) => d.get(id, key));
           },
           write: this.numberWriter(
-            () => this.ids.filter(own),
+            () => sizeTargets(key),
             (id) => d.get(id, key),
             (tx, id, v) => {
               const w0 = d.get(id, 'width');
@@ -927,8 +1054,8 @@ export class PropertiesPanel {
         write: this.numberWriter(turnable, (id) => d.get(id, 'rotation'), (tx, id, v) => editor.applyRotation(tx, id, v), tr('Поворот, градусы')),
       }),
     );
-    const width = this.bindable('width', size('width'), () => this.ids.filter(own));
-    const height = this.bindable('height', size('height'), () => this.ids.filter((id) => own(id) && d.type(id) !== 'LINE'));
+    const width = this.bindable('width', size('width'), () => sizeTargets('width'));
+    const height = this.bindable('height', size('height'), () => sizeTargets('height'));
     // «Lock aspect ratio», as in Figma: W and H change together, in the fields and by the handles.
     const lock = h('button', { class: 'icon-button aspect-lock', type: 'button' });
     const lockable = () => this.ids.filter((id) => own(id) && d.type(id) !== 'LINE');
@@ -960,22 +1087,15 @@ export class PropertiesPanel {
       turn('flipV', tr('Отразить по вертикали (Shift+V)'), () => editor.flip('V')),
     );
     body.append(
-      h('div', { class: 'grid-2' }, x.el, y.el),
-      h('div', { class: 'size-row' }, width.el, height.el, lock),
-      h('div', { class: 'rotation-row' }, rotation.el, transforms),
+      h('div', { class: 'position-grid' }, x.el, y.el),
+      h('div', { class: 'position-grid' }, width.el, height.el, lock),
+      h('div', { class: 'position-grid' }, rotation.el, transforms),
     );
-    // Inside an auto layout a layer can leave it on its own (a badge over a card) — right here, not folded away.
-    if (ids.every((id) => editor.inAutoLayoutParent(id) && own(id))) {
-      const absolute = this.add(
-        new CheckboxField(tr('Вне адаптивной раскладки'), () => common(this.ids, (id) => d.get(id, 'positioning') === 'ABSOLUTE'), (v) => this.set('positioning', v ? 'ABSOLUTE' : 'AUTO', v ? tr('Вывести из адаптивной раскладки') : tr('Вернуть в адаптивную раскладку'))),
-      );
-      absolute.el.title = tr('Слой остаётся на своём месте и не встаёт в ряд с остальными, как значок поверх карточки. Остальные слои раскладки не меняются.');
-      body.append(absolute.el);
-      const inGrid = ids.every((id) => d.get(d.parent(id)!, 'layoutMode') === 'GRID' && d.get(id, 'positioning') === 'AUTO');
-      if (inGrid && new Set(ids.map((id) => d.parent(id))).size === 1) this.buildGridPlace(body);
+    this.buildSizing(body, ids);
+    if (ids.every((id) => isFrameLike(d.type(id)))) {
+      const clip = this.add(new CheckboxField(tr('Обрезать содержимое'), () => common(this.ids, (id) => d.get(id, 'clipsContent')), (v) => this.set('clipsContent', v, tr('Обрезка'))));
+      body.append(clip.el);
     }
-    body.append(this.positionSlots.details);
-
     // Constraints are shown whenever they apply (FR-LYR-021).
     const constrained = ids.filter((id) => {
       const parent = d.parent(id);
@@ -1004,46 +1124,60 @@ export class PropertiesPanel {
         new SelectField(tr('Ограничение по вертикали'), vchoices, () => common(this.ids, (id) => d.get(id, 'constraints').vertical), (v) =>
           this.commit(tr('Ограничения'), (tx, id) => tx.set(id, 'constraints', { ...d.get(id, 'constraints'), vertical: v })), '↕'),
       );
-      // In view, as in Figma's Position section (not folded away).
-      const pin = h('div', { class: 'grid-2' }, hField.el, vField.el);
-      pin.title = tr('Что делает слой, когда меняют размер фрейма вокруг него: держится левого края, правого, обоих (растягивается), центра или масштабируется.');
-      // The way round them, as in Figma: the frame resized with Mod held leaves its layers where they are.
-      const ignore = h('p', { class: 'hint small' }, tr('Растянуть фрейм, не трогая слои внутри: тяните за край, удерживая {0}.', IS_MAC ? '⌘' : 'Ctrl'));
-      this.positionSlots!.details.before(h('div', { class: 'subsection-title' }, tr('Привязка к краям фрейма')), pin, ignore);
+      const anchors = this.foldout('position-constraints', tr('Привязка к краям фрейма'));
+      anchors.append(h('div', { class: 'grid-2' }, hField.el, vField.el));
+      body.append(anchors.parentElement!);
     }
-    if (!more.childElementCount) this.positionSlots.details.remove();
   }
-
-  /** Where the position section takes sizing rows and rare settings (set by buildPosition). */
-  private positionSlots: { body: HTMLElement; more: HTMLElement; details: HTMLElement } | null = null;
 
   /** A labelled line: text label on the left, control on the right. */
   private line(label: string, control: HTMLElement, title?: string): HTMLElement {
     return h('div', { class: 'prop-line', title: title ?? '' }, h('span', { class: 'prop-label' }, label), control);
   }
 
-  private buildAutoLayout(ids: NodeId[]): void {
+  private buildAutoLayout(ids: NodeId[], pinned: boolean): void {
     const editor = this.editor;
     const d = editor.doc;
-    if (!ids.every((id) => isFrameLike(d.type(id)))) return;
+    const childControls = !pinned && ids.every((id) => editor.inAutoLayoutParent(id) && !editor.isInstanceLayer(id));
+    const container = ids.every((id) => isFrameLike(d.type(id)));
     const enabled = ids.every((id) => d.get(id, 'layoutMode') !== 'NONE');
     // An instance can adjust spacing and padding (overrides) but its structure follows the component.
     const fromComponent = ids.some((id) => d.type(id) === 'INSTANCE' || editor.isInstanceLayer(id));
-    if (fromComponent && !enabled) return;
-    const toggle = fromComponent
+    const containerControls = container && (!fromComponent || enabled);
+    if (!containerControls && !childControls) return;
+    const editable = ids.length === 1 && (d.type(ids[0]!) === 'FRAME' || d.type(ids[0]!) === 'COMPONENT');
+    const toggle = fromComponent || !containerControls || !editable
       ? null
       : h(
           'button',
-          { class: 'icon-button', type: 'button', title: enabled ? tr('Убрать адаптивную раскладку (Shift+A)') : tr('Добавить адаптивную раскладку (Shift+A)'), onclick: () => editor.addAutoLayout() },
+          { class: 'icon-button', type: 'button', title: enabled ? tr('Убрать адаптивную раскладку (Shift+A)') : tr('Добавить адаптивную раскладку (Shift+A)'), 'aria-label': enabled ? tr('Убрать адаптивную раскладку (Shift+A)') : tr('Добавить адаптивную раскладку (Shift+A)'), onclick: () => {
+            if (!enabled) this.autoLayoutExpanded = true;
+            editor.addAutoLayout();
+          } },
           icon(enabled ? 'minus' : 'plus'),
         );
-    const body = toggle ? this.section(tr('Адаптивная раскладка'), toggle) : this.section(tr('Адаптивная раскладка'));
-    if (!enabled) {
-      body.append(
-        h('button', { class: 'text-button wide', type: 'button', onclick: () => editor.addAutoLayout() }, icon('plus', 14), h('span', {}, tr('Включить адаптивную раскладку (Shift+A)'))),
+    // Inside an auto layout a layer can leave it on its own (a badge over a card) — right here, not folded away.
+    if (childControls) {
+      const child = this.section(tr('Участие в раскладке'));
+      const absolute = this.add(
+        new CheckboxField(tr('Вне адаптивной раскладки'), () => common(this.ids, (id) => d.get(id, 'positioning') === 'ABSOLUTE'), (v) => this.set('positioning', v ? 'ABSOLUTE' : 'AUTO', v ? tr('Вывести из адаптивной раскладки') : tr('Вернуть в адаптивную раскладку'))),
       );
+      absolute.el.title = tr('Слой остаётся на своём месте и не встаёт в ряд с остальными, как значок поверх карточки. Остальные слои раскладки не меняются.');
+      child.append(absolute.el);
+      const inGrid = ids.every((id) => d.get(d.parent(id)!, 'layoutMode') === 'GRID' && d.get(id, 'positioning') === 'AUTO');
+      if (inGrid && new Set(ids.map((id) => d.parent(id))).size === 1) this.buildGridPlace(child);
+    }
+
+    if (!containerControls) return;
+    const title = tr('Адаптивная раскладка');
+    const actions = toggle ? [toggle] : [];
+    if (!enabled) {
+      this.section(title, ...actions);
       return;
     }
+    const body = this.collapsibleSection(title, 'auto-layout-settings', this.autoLayoutExpanded, (open) => {
+      this.autoLayoutExpanded = open;
+    }, actions);
     // Icons only, as in Figma (UI-005): the words were cut to «Стро…», «Стол…»; the names are in the tooltips.
     // «Перенос» is a row that wraps — a direction of its own, not a checkbox under it.
     const direction = this.add(
@@ -1060,7 +1194,19 @@ export class PropertiesPanel {
       ),
     );
     direction.el.classList.add('layout-direction');
-    body.append(direction.el);
+    body.append(h('div', { class: 'subsection-title' }, tr('Поток')), direction.el);
+    if (editable) {
+      const children = d.children(ids[0]!).filter((id) => d.get(id, 'visible'));
+      if (children.length && children.every((id) => d.get(id, 'positioning') === 'ABSOLUTE')) {
+        const enterFlow = tr('Разместить слои в потоке');
+        body.append(h('button', { class: 'text-button wide', type: 'button', onclick: () => {
+          editor.commit(enterFlow, (tx) => {
+            for (const id of children) tx.set(id, 'positioning', 'AUTO');
+          });
+          this.rebuild();
+        } }, enterFlow));
+      }
+    }
     if (ids.every((id) => d.get(id, 'layoutMode') === 'GRID')) {
       this.buildGrid(body);
       this.buildOverflowNote(body);
@@ -1175,28 +1321,46 @@ export class PropertiesPanel {
   }
 
   /**
-   * «Содержимое выше рамки на N px» and «По содержимому»: a frame of a fixed size whose layers
-   * stick out of it (a landing's header above the frame and its footer below — 1 November).
-   * Follows the drag live; hidden while everything fits.
+   * Keep the amounts and fixes per axis in one disclosure that updates during a drag.
    */
   private buildOverflowNote(body: HTMLElement): void {
     const d = this.editor.doc;
-    for (const axis of ['y', 'x'] as const) {
+    const rows = (['y', 'x'] as const).map((axis) => {
       const text = h('span', {});
       const label = axis === 'y' ? tr('Высота по содержимому') : tr('Ширина по содержимому');
-      const fix = h('button', { class: 'text-button', type: 'button', title: label, onclick: () => this.set(axis === 'y' ? 'sizingV' : 'sizingH', { mode: 'HUG' }, label) }, tr('По содержимому'));
-      const el = h('p', { class: 'field-explain overflow-note' }, text, ' ', fix);
-      const field = this.add({
-        el,
-        refresh: () => {
-          const n = Math.max(0, ...this.ids.map((id) => contentOverflow(d, id)[axis]));
-          el.hidden = n === 0;
+      const key = axis === 'y' ? 'sizingV' : 'sizingH';
+      const fix = h('button', { class: 'text-button', type: 'button', title: label, onclick: () => {
+        const scrollTop = this.el.scrollTop;
+        this.set(key, { mode: 'HUG' }, label);
+        this.update();
+        this.el.scrollTop = scrollTop;
+        const note = this.el.querySelector<HTMLDetailsElement>('.overflow-note:not([hidden])');
+        const target = note?.querySelector<HTMLElement>('summary') ??
+          this.el.querySelector<HTMLElement>(`[data-sizing-key="${key}"] select`);
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: 'nearest' });
+      } }, tr('По содержимому'));
+      return { axis, text, row: h('p', { class: 'field-explain' }, text, ' ', fix) };
+    });
+    const el = h('details', { class: 'foldout overflow-note' },
+      h('summary', {}, tr('Содержимое выходит за рамки')),
+      h('div', { class: 'foldout-body' }, ...rows.map(({ row }) => row)),
+    );
+    const field = this.add({
+      el,
+      refresh: () => {
+        const overflow = this.ids.map((id) => contentOverflow(d, id));
+        for (const { axis, text, row } of rows) {
+          const n = Math.max(0, ...overflow.map((size) => size[axis]));
+          row.hidden = n === 0;
           text.textContent = axis === 'y' ? tr('Содержимое выше рамки на {0} px.', n) : tr('Содержимое шире рамки на {0} px.', n);
-        },
-      });
-      field.refresh();
-      body.append(el);
-    }
+        }
+        el.hidden = rows.every(({ row }) => row.hidden);
+        if (el.hidden) el.open = false;
+      },
+    });
+    field.refresh();
+    body.append(el);
   }
 
   /** Whether padding shows its four sides (remembered; forced when the sides differ or one is bound to a variable). */
@@ -1476,27 +1640,19 @@ export class PropertiesPanel {
     }
   }
 
-  private buildSizing(ids: NodeId[]): void {
+  private buildSizing(body: HTMLElement, ids: NodeId[]): void {
     const editor = this.editor;
     const d = editor.doc;
     const relevant = ids.every((id) => (editor.inAutoLayout(id) || (isFrameLike(d.type(id)) && d.get(id, 'layoutMode') !== 'NONE')) && !editor.isInstanceLayer(id));
     if (!relevant) return;
-    // Not a section of its own (it repeated "Width/Height"): how the size behaves sits under W and H.
-    const slots = this.positionSlots;
-    const body = slots?.body ?? this.section(tr('Размер'));
-    const before = slots?.details.isConnected ? slots.details : null;
-    const put = (...els: HTMLElement[]) => {
-      for (const el of els) body.insertBefore(el, before);
-    };
-    const more = slots?.more ?? body;
     const inLayout = ids.every((id) => editor.inAutoLayout(id));
     const choices = [
       { value: 'FIXED', label: tr('Фиксированная') },
-      { value: 'HUG', label: tr('По содержимому') },
+      { value: 'HUG', label: tr('Под размер содержимого') },
       ...(inLayout
         ? ([
-            { value: 'FILL', label: tr('Заполнить') },
-            { value: 'PERCENT', label: tr('Процент от родителя') },
+            { value: 'FILL', label: tr('Занять свободное место') },
+            { value: 'PERCENT', label: tr('Процент размера родителя') },
             { value: 'FR', label: tr('Доля свободного места (fr)') },
           ] as const)
         : []),
@@ -1508,14 +1664,13 @@ export class PropertiesPanel {
           this.set(key, sizing, title);
         }, short),
       );
-      const row = h('div', { class: 'grid-2' }, select.el);
-      row.classList.add('sizing-row');
+      const row = h('div', { class: 'grid-2 sizing-row', dataset: { sizingKey: key } }, select.el);
       const modes = ids.map((id) => d.get(id, key).mode);
       if (modes.every((m) => m === 'PERCENT' || m === 'FR')) {
         const value = this.add(
           new NumberField({
             label: modes[0] === 'PERCENT' ? '%' : 'fr',
-            title: modes[0] === 'PERCENT' ? tr('Процент от родителя') : tr('Доля свободного места'),
+            title: modes[0] === 'PERCENT' ? tr('Процент размера родителя') : tr('Доля свободного места'),
             min: 0,
             read: () => common(this.ids, (id) => {
               const s = d.get(id, key);
@@ -1537,10 +1692,10 @@ export class PropertiesPanel {
         );
         row.append(value.el);
       }
-      put(row);
+      body.append(row);
     };
-    axis('sizingH', tr('Ширина: как меняется («По содержимому» — обтягивает слои, «Заполнить» — занимает свободное место)'), '↔ W');
-    axis('sizingV', tr('Высота: как меняется («По содержимому» — обтягивает слои, «Заполнить» — занимает свободное место)'), '↕ H');
+    axis('sizingH', tr('Как рассчитывается ширина слоя'), tr('Ширина'));
+    axis('sizingV', tr('Как рассчитывается высота слоя'), tr('Высота'));
     if (inLayout) {
       const minmax = (key: 'minWidth' | 'maxWidth' | 'minHeight' | 'maxHeight', label: string, title: string) =>
         this.add(
@@ -1557,12 +1712,13 @@ export class PropertiesPanel {
             ),
           }),
         );
+      const more = this.foldout('autolayout-size-more', tr('Ограничения размера'));
+      body.append(more.parentElement!);
       more.append(
         h('div', { class: 'subsection-title' }, tr('Мин. и макс. размер (0 — без ограничения)')),
         h('div', { class: 'grid-2' }, minmax('minWidth', 'min W', tr('Минимальная ширина')).el, minmax('maxWidth', 'max W', tr('Максимальная ширина')).el),
         h('div', { class: 'grid-2' }, minmax('minHeight', 'min H', tr('Минимальная высота')).el, minmax('maxHeight', 'max H', tr('Максимальная высота')).el),
       );
-      if (slots && !slots.details.isConnected) body.append(slots.details);
     }
   }
 
@@ -1608,22 +1764,22 @@ export class PropertiesPanel {
       );
       body.append(
         op.el,
-        h('button', { class: 'text-button wide', type: 'button', onclick: () => this.editor.flattenSelection() }, h('span', {}, tr('Слить в одну фигуру (⌘E)'))),
+        h('button', { class: 'text-button wide', type: 'button', onclick: () => this.editor.flattenSelection() }, h('span', {}, tr('Преобразовать в одну векторную фигуру (⌘E)'))),
       );
       return;
     }
     if (type === 'VECTOR') {
-      const body = this.section(tr('Вектор'));
+      const body = this.section(tr('Векторный контур'));
       const rule = this.add(
         new SelectField(
-          tr('Где контуры накладываются друг на друга'),
+          tr('Правило заливки контура'),
           [
-            { value: 'NONZERO', label: tr('Закрашивать всё') },
-            { value: 'EVENODD', label: tr('Вырезать дырки') },
+            { value: 'NONZERO', label: tr('По направлению контуров') },
+            { value: 'EVENODD', label: tr('Чередовать заливку и вырезы') },
           ] as const,
           () => common(this.ids, (id) => d.get(id, 'vectorNetwork')?.regions[0]?.windingRule ?? d.get(id, 'windingRule')),
           (v) =>
-            this.commit(tr('Наложение контуров'), (tx, id) => {
+            this.commit(tr('Правило заливки контура'), (tx, id) => {
               tx.set(id, 'windingRule', v);
               // A network keeps the rule in its regions.
               const net = d.get(id, 'vectorNetwork');
@@ -1677,7 +1833,7 @@ export class PropertiesPanel {
           new SelectField<HandleMirror>(
             tr('Как ручки точки повторяют друг друга, когда тянешь одну из них (Alt при перетаскивании разрывает связь)'),
             [
-              { value: 'NONE', label: tr('Без зеркалирования') },
+              { value: 'NONE', label: tr('Независимо') },
               { value: 'ANGLE', label: tr('Угол') },
               { value: 'ANGLE_AND_LENGTH', label: tr('Угол и длина') },
             ],
@@ -1696,7 +1852,7 @@ export class PropertiesPanel {
             },
           ),
         );
-        body.append(this.line(tr('Зеркалирование'), mirror.el, tr('Как ручки точки повторяют друг друга')));
+        body.append(this.line(tr('Связь ручек'), mirror.el, tr('Как ручки точки повторяют друг друга')));
       }
       const chosenWidth = edit && edit.tool === 'width' && ids.length === 1 && edit.id === ids[0] ? this.editor.widthSelection : null;
       if (chosenWidth !== null) {
@@ -1742,13 +1898,13 @@ export class PropertiesPanel {
         body.append(this.line(tr('Толщина ластика'), weight.el, tr('Сколько стирает ластик за один проход')));
       }
       body.append(
-        this.line(tr('Наложение'), rule.el, tr('Как закрашивать места, где контур пересекает сам себя или один контур лежит внутри другого: закрасить или оставить дыркой (как в букве «О»)')),
-        h('button', { class: 'text-button wide', type: 'button', onclick: () => this.editor.enterVectorEdit(ids[0]!) }, h('span', {}, tr('Редактировать точки (Enter)'))),
-        h(
-          'div',
-          { class: 'grid-2' },
-          h('button', { class: 'text-button', type: 'button', title: tr('Меньше точек при том же виде: кривые подбираются заново'), onclick: () => this.editor.simplifySelection() }, h('span', {}, tr('Упростить контур'))),
-          h('button', { class: 'text-button', type: 'button', title: tr('Контур отодвигается наружу или внутрь на заданное расстояние'), onclick: () => void askOffset(this.editor) }, h('span', {}, tr('Сместить контур…'))),
+        h('div', { class: 'subsection-title' }, tr('Правило заливки контура')),
+        rule.el,
+        h('p', { class: 'hint small' }, tr('При чередовании вложенный контур образует вырез, как в букве «О». При заливке по направлению вырез зависит от направления обоих контуров.')),
+        h('div', { class: 'panel-actions' },
+          panelAction(tr('Редактировать точки'), 'vector', () => this.editor.enterVectorEdit(ids[0]!), { title: tr('Редактировать точки (Enter)') }),
+          panelAction(tr('Упростить контур'), 'minus', () => this.editor.simplifySelection(), { title: tr('Меньше точек при том же виде: кривые подбираются заново') }),
+          panelAction(tr('Сместить контур…'), 'expand', () => void askOffset(this.editor), { title: tr('Контур отодвигается наружу или внутрь на заданное расстояние') }),
         ),
       );
       // Open contours can have arrowheads too.
@@ -1935,7 +2091,10 @@ export class PropertiesPanel {
   private buildAppearance(ids: NodeId[]): void {
     const d = this.editor.doc;
     // "Layer" in Figma: how the whole layer is mixed with what is below it (BUG-007).
-    const body = this.section(tr('Слой'));
+    const title = tr('Слой');
+    const body = this.collapsibleSection(title, 'layer-appearance', this.layerExpanded, (open) => {
+      this.layerExpanded = open;
+    });
     const opacity = this.numberProp('opacity', '', tr('Непрозрачность всего слоя вместе с содержимым: 100 % — полностью видно, 0 % — невидимо'), { min: 0, max: 100, suffix: '%', scale: 100, variable: 'opacity' });
     body.append(this.line(tr('Непрозрачность'), opacity.el, tr('Непрозрачность всего слоя вместе с содержимым')));
     if (ids.every((id) => d.type(id) === 'RECTANGLE' || isFrameLike(d.type(id)))) {
@@ -1993,20 +2152,24 @@ export class PropertiesPanel {
     const containersOnly = ids.every((id) => ['FRAME', 'GROUP', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE', 'SECTION', 'BOOLEAN_OPERATION'].includes(d.type(id)));
     const blend = this.add(
       new SelectField<BlendMode>(
-        tr('Режим наложения: как цвета слоя смешиваются со слоями под ним'),
+        tr('Режим смешивания цветов слоя с тем, что находится под ним'),
         [
-          ...(containersOnly ? [{ value: 'PASS_THROUGH', label: tr('Пропустить') } as Choice<BlendMode>] : []),
+          ...(containersOnly ? [{ value: 'PASS_THROUGH', label: tr('Смешивать слои группы') } as Choice<BlendMode>] : []),
           ...blendChoices(),
         ],
         () => common(this.ids, (id) => {
           const mode = d.get(id, 'blendMode');
           return mode === 'PASS_THROUGH' && !containersOnly ? 'NORMAL' : mode;
         }),
-        (v) => this.set('blendMode', v, tr('Режим наложения')),
+        (v) => this.set('blendMode', v, tr('Режим смешивания')),
       ),
     );
     blend.el.classList.add('blend-select');
-    body.append(this.line(tr('Наложение'), blend.el, tr('Режим наложения: как цвета слоя смешиваются со слоями под ним')));
+    body.append(
+      h('div', { class: 'subsection-title' }, tr('Режим смешивания')),
+      blend.el,
+      h('p', { class: 'hint small' }, tr('Смешивает цвет слоя с цветами под ним. «Умножение» затемняет.')),
+    );
     // A mask is made from the menu (right click → "Use as mask", ⌘⌥M), as in Figma; here it only says what it does.
     if (ids.every((id) => d.get(id, 'isMask'))) {
       body.append(
@@ -2029,8 +2192,8 @@ export class PropertiesPanel {
     }
     // Rare: visibility bound to a variable — folded away.
     const more = this.foldout('layer-more', tr('Дополнительно'));
-    if (ids.every((id) => isFrameLike(d.type(id)))) {
-      const clip = this.add(new CheckboxField(tr('Обрезать всё, что выходит за рамку'), () => common(this.ids, (id) => d.get(id, 'clipsContent')), (v) => this.set('clipsContent', v, tr('Обрезка'))));
+    if (ids.every((id) => this.editor.isSlide(id))) {
+      const clip = this.add(new CheckboxField(tr('Обрезать содержимое'), () => common(this.ids, (id) => d.get(id, 'clipsContent')), (v) => this.set('clipsContent', v, tr('Обрезка'))));
       body.append(clip.el);
     }
     // «От руки» (FEAT-223): shapes, frames and groups drawn as a hand sketch; texts take a handwritten font apart.
@@ -2078,6 +2241,7 @@ export class PropertiesPanel {
       const content = this.add(new TextField(tr('Содержимое текста'), () => common(this.ids, (id) => d.get(id, 'characters')), (v) => this.set('characters', v, tr('Текст'))));
       body.append(this.line(tr('Содержимое'), this.bindable('characters', content).el, tr('Можно привязать к строковой переменной')));
     }
+    const more = this.foldout('text-more', tr('Дополнительная типографика'));
     if (!bound) {
     const family = this.add(
       new FontPicker(() => d, () => run('fontFamily'), (v) => editor.applyTextStyle({ fontFamily: v }, tr('Шрифт')), {
@@ -2088,76 +2252,60 @@ export class PropertiesPanel {
         },
       }),
     );
-    body.append(family.el);
+    const typography = h('div', { class: 'type-controls' }, family.el);
+    body.append(typography);
     const weight = this.add(new WeightField(() => run('fontFamily'), () => run('fontWeight'), (v) => editor.applyTextStyle({ fontWeight: v }, tr('Начертание'))));
     const size = this.bindable('fontSize', this.add(new NumberField({ label: '', title: tr('Размер шрифта'), min: 1, suffix: 'px', read: () => run('fontSize'), scrubAsCommits: true, write: runNumber('fontSize', tr('Размер шрифта')) })));
-    body.append(h('div', { class: 'grid-2' }, weight.el, size.el));
-    const styleButtons = this.add(new TextStyleButtons(editor, run));
-    body.append(styleButtons.el);
-    body.append(
-      h(
-        'button',
-        { class: 'text-button wide', type: 'button', title: tr('Кавычки «ёлочки», тире, неразрывные пробелы после предлогов и в числах, многоточие — по правилам вёрстки. Стили слов сохраняются (⌥⇧⌘T)'), onclick: () => editor.typographSelection() },
-        icon('text', 14),
-        h('span', {}, tr('Типограф')),
-      ),
+    typography.append(h('div', { class: 'grid-2' }, weight.el, size.el));
+    const fontSize = () => {
+      const v = run('fontSize');
+      return typeof v === 'number' ? v : 16;
+    };
+    const lh = this.lineHeightField(
+      () => common(this.ids, (id) => d.get(id, 'lineHeight'), valueEquals),
+      (value) => this.set('lineHeight', value, tr('Межстрочный интервал')),
+      fontSize,
     );
-    // The hyperlink of the selected characters (or of whole layers).
-    const linkRow = h('div', { class: 'link-row' });
+    const letter = this.letterSpacingField(
+      () => run('letterSpacing'),
+      (value) => editor.applyTextStyle({ letterSpacing: value }, tr('Межбуквенный интервал')),
+      fontSize,
+    );
+    const metric = (label: string, field: Field) => h('div', { class: 'type-metric' }, h('span', { title: label }, label), field.el);
+    typography.append(h('div', { class: 'grid-2' },
+      metric(tr('Межстрочный'), this.bindable('lineHeight', lh)),
+      metric(tr('Межбуквенный'), this.bindable('letterSpacing', letter)),
+    ));
+    // Weight, italic and the link stay in the Text section, not in the folded options.
+    typography.append(this.add(new TextStyleButtons(editor, run)).el);
+
+    // The hyperlink of the selected characters (or of whole layers). A real button, as in Figma — the typograph stays on ⌥⇧⌘T.
+    const linkSlot = h('div', { class: 'type-link-slot' });
+    typography.append(linkSlot);
     this.add({
-      el: linkRow,
+      el: linkSlot,
       refresh: () => {
         const v = editor.linkValue();
         const edit = h('button', { class: 'icon-button', type: 'button', title: tr('Изменить ссылку'), 'aria-label': tr('Изменить ссылку'), onclick: () => this.editLink() }, icon('pen', 14));
+        const open = (href: string, shown: string) => h('a', { class: 'link-url', href, target: '_blank', rel: 'noopener noreferrer', title: tr('Открыть {0}', href) }, shown);
         if (typeof v === 'string') {
           const shown = v.replace(/^(https?:\/\/|mailto:|tel:)/, '').replace(/\/$/, '');
           const remove = h('button', { class: 'icon-button', type: 'button', title: tr('Убрать ссылку'), 'aria-label': tr('Убрать ссылку'), onclick: () => editor.setLink(null) }, icon('close', 14));
-          linkRow.replaceChildren(icon('link', 14), h('a', { class: 'link-url', href: v, target: '_blank', rel: 'noopener noreferrer', title: tr('Открыть {0}', v) }, shown), edit, remove);
+          linkSlot!.replaceChildren(h('div', { class: 'type-link-row' }, icon('link', 14), open(v, shown), edit, remove));
         } else if (v === MIXED_RUN) {
-          linkRow.replaceChildren(icon('link', 14), h('span', { class: 'link-url muted' }, tr('Разные ссылки')), edit);
+          linkSlot!.replaceChildren(h('div', { class: 'type-link-row' }, icon('link', 14), h('span', { class: 'link-url muted' }, tr('Разные ссылки')), edit));
         } else {
-          linkRow.replaceChildren(h('button', { class: 'link-button', type: 'button', title: tr('Ссылка на сайт, почту или телефон (при редактировании текста — {0})', IS_MAC ? '⌘K' : 'Ctrl+K'), onclick: () => this.editLink() }, tr('Добавить ссылку…')));
+          linkSlot!.replaceChildren(
+            h(
+              'button',
+              { class: 'text-button wide type-link', type: 'button', title: tr('Ссылка на сайт, почту или телефон (при редактировании текста — {0})', IS_MAC ? '⌘K' : 'Ctrl+K'), onclick: () => this.editLink() },
+              icon('link', 14),
+              h('span', {}, tr('Добавить ссылку')),
+            ),
+          );
         }
       },
     }).refresh();
-    body.append(linkRow);
-    if (editor.editingText) {
-      const color = this.add(
-        new ColorField({
-          title: tr('Цвет выделенного текста'),
-          read: () => {
-            const fills = run('fills');
-            if (fills === null) return null;
-            if (fills === MIXED) return MIXED;
-            const solidFill = fills?.find((f) => f.visible && f.type === 'SOLID');
-            return solidFill && solidFill.type === 'SOLID' ? { color: solidFill.color, opacity: solidFill.opacity } : null;
-          },
-          write: (c, opacity) => editor.applyTextStyle({ fills: [solid({ ...c, a: 1 }, opacity)] }, tr('Цвет текста')),
-        }),
-      );
-      body.append(this.line(tr('Цвет'), color.el));
-    }
-
-    const [lhUnit, lhValue] = this.lineHeightFields();
-    const letter = this.add(
-      new NumberField({
-        label: 'A↔',
-        title: tr('Межбуквенный интервал, %'),
-        suffix: '%',
-        read: () => {
-          const v = run('letterSpacing');
-          return v === null || v === MIXED ? v : v.value;
-        },
-        scrubAsCommits: true,
-        write: (compute, phase) => {
-          if (phase === 'start' || phase === 'update') return;
-          const v = run('letterSpacing');
-          const current = v && v !== MIXED ? v : { unit: 'PERCENT' as const, value: 0 };
-          editor.applyTextStyle({ letterSpacing: { unit: current.unit, value: round2(compute(current.value)) } }, tr('Межбуквенный интервал'));
-        },
-      }),
-    );
-    body.append(h('div', { class: 'grid-2' }, lhUnit.el, this.bindable('lineHeight', lhValue).el), h('div', { class: 'grid-2' }, this.bindable('letterSpacing', letter).el));
     }
 
     const alignH = this.add(
@@ -2185,7 +2333,7 @@ export class PropertiesPanel {
         (v) => this.set('textAlignV', v, tr('Вертикальное выравнивание')),
       ),
     );
-    body.append(h('div', { class: 'row' }, alignH.el, alignV.el));
+    body.append(h('div', { class: 'type-align' }, alignH.el, alignV.el));
     const resize = this.add(
       new SelectField(
         tr('Размер блока'),
@@ -2225,7 +2373,7 @@ export class PropertiesPanel {
       ),
     );
     const kerning = this.add(new CheckboxField(tr('Кернинг (подгонка пар букв)'), () => common(this.ids, (id) => d.get(id, 'kerning')), (v) => this.set('kerning', v, tr('Кернинг'))));
-    body.append(resize.el);
+    more.append(resize.el);
 
     // Lists are everyday; the rest is fine typography — folded away, each with a plain explanation.
     // Underline and strikethrough live only in the B I U S row above (no second control for them).
@@ -2242,7 +2390,7 @@ export class PropertiesPanel {
         true,
       ),
     );
-    body.append(h('div', { class: 'subsection-title' }, tr('Список')), listType.el);
+    more.append(h('div', { class: 'subsection-title' }, tr('Список')), listType.el);
     // Figma's «Hanging list»: the markers stand outside, the items' text lines up with the text around.
     if (ids.every((id) => d.get(id, 'listType') !== 'NONE')) {
       const hanging = this.add(new CheckboxField(tr('Маркеры за краем текста'), () => common(this.ids, (id) => d.get(id, 'hangingList')), (v) => this.set('hangingList', v, tr('Висячий список'))));
@@ -2259,7 +2407,7 @@ export class PropertiesPanel {
           write: this.numberWriter(() => this.ids, (id) => d.get(id, 'listSpacing') ?? d.get(id, 'paragraphSpacing'), (tx, id, v) => tx.set(id, 'listSpacing', Math.max(0, v)), tr('Расстояние между пунктами')),
         }),
       );
-      body.append(
+      more.append(
         hanging.el,
         h('div', { class: 'grid-2' }, spacing.el, h('div', { class: 'grid-2' }, level(-1, tr('Уменьшить отступ'), '⇤'), level(1, tr('Увеличить отступ'), '⇥'))),
       );
@@ -2287,7 +2435,6 @@ export class PropertiesPanel {
         h('button', { class: 'text-button wide', type: 'button', onclick: () => takeTextOffPath(this.editor) }, tr('Снять с контура')),
       );
     }
-    const more = this.foldout('text-more', tr('Дополнительно'));
     const explain = (text: string) => h('p', { class: 'field-explain' }, text);
     const wrapStyle = this.add(
       new SegmentedField(
@@ -2513,7 +2660,9 @@ export class PropertiesPanel {
     } catch {
       // closed by default
     }
-    const details = h('details', { class: 'foldout', open }, h('summary', {}, title), content);
+    const details = h('details', { class: 'foldout', open }, h('summary', {},
+      h('span', { class: 'section-chevron', 'aria-hidden': 'true' }, icon('chevronRight', 12)), title,
+      key === 'text-more' ? h('span', { class: 'foldout-settings', 'aria-hidden': 'true' }, icon('sliders', 14)) : null), content);
     details.addEventListener('toggle', () => {
       try {
         localStorage.setItem(`cs.fold.${key}`, details.open ? '1' : '0');
@@ -2524,52 +2673,72 @@ export class PropertiesPanel {
     return content;
   }
 
-  /** Line height unit and value of the panel's targets (layers or a text style). */
-  private lineHeightFields(): [Field, Field] {
-    const d = this.editor.doc;
-    const lhUnit = this.add(
-      new SelectField(
-        tr('Межстрочный интервал: единица'),
-        [
-          { value: 'AUTO', label: tr('Авто') },
-          { value: 'PX', label: 'px' },
-          { value: 'PERCENT', label: '%' },
-          { value: 'MULTIPLIER', label: '×' },
-        ] as const,
-        () => common(this.ids, (id) => d.get(id, 'lineHeight').unit),
-        (unit) => {
-          const defaults = { AUTO: { unit: 'AUTO' }, PX: { unit: 'PX', value: 24 }, PERCENT: { unit: 'PERCENT', value: 140 }, MULTIPLIER: { unit: 'MULTIPLIER', value: 1.4 } } as const;
-          this.set('lineHeight', defaults[unit], tr('Межстрочный интервал'));
-        },
-      ),
-    );
-    const lhValue = this.add(
-      new NumberField({
-        // Named in the field: the row has no label of its own.
-        label: tr('Интервал'),
+  /** Show effective pixels while retaining the stored unit until the value is edited. */
+  private lineHeightField(read: () => Mixed<LineHeight> | null, write: (value: LineHeight) => void, fontSize: () => number): Field {
+    let origin: LineHeight | null = null;
+    const pixels = (lineHeight: LineHeight): LineHeight =>
+      lineHeight.unit === 'AUTO' ? lineHeight : { unit: 'PX', value: lineHeightPx({ lineHeight, fontSize: fontSize() }) };
+    return this.add(
+      new MetricField({
+        icon: 'lineHeight',
         title: tr('Межстрочный интервал'),
-        min: 0,
+        hint: tr('Авто или значение в пикселях'),
         read: () => {
-          const v = common(this.ids, (id) => d.get(id, 'lineHeight'), valueEquals);
-          if (v === null) return null;
-          if (v === MIXED) return MIXED;
-          return v.unit === 'AUTO' ? null : v.value;
+          const v = read();
+          if (v === null || v === MIXED) return v;
+          const shown = pixels(v);
+          return shown.unit === 'AUTO' ? tr('Авто') : `${round2(shown.value)}px`;
         },
-        write: this.numberWriter(
-          () => this.ids,
-          (id) => {
-            const lh = d.get(id, 'lineHeight');
-            return lh.unit === 'AUTO' ? 0 : lh.value;
-          },
-          (tx, id, v) => {
-            const lh = d.get(id, 'lineHeight');
-            if (lh.unit !== 'AUTO') tx.set(id, 'lineHeight', { unit: lh.unit, value: v });
-          },
-          tr('Межстрочный интервал'),
-        ),
+        write: (text) => {
+          const now = read();
+          if (now === null) return false;
+          const next = lineHeightFromText(text, now === MIXED ? { unit: 'AUTO' } : pixels(now), fontSize());
+          if (!next) return false;
+          write(next);
+          return true;
+        },
+        scrubStart: () => {
+          const now = read();
+          origin = now && now !== MIXED ? pixels(now) : null;
+        },
+        scrub: (delta) => {
+          if (origin) write(nudgeLineHeight(origin, delta, fontSize()));
+        },
       }),
     );
-    return [lhUnit, lhValue];
+  }
+
+  /** Letter spacing in pixels. */
+  private letterSpacingField(read: () => Mixed<LetterSpacing> | null, write: (value: LetterSpacing) => void, fontSize: () => number): Field {
+    let origin: LetterSpacing | null = null;
+    const pixels = (letterSpacing: LetterSpacing): LetterSpacing =>
+      ({ unit: 'PX', value: letterSpacingPx({ letterSpacing, fontSize: fontSize() }) });
+    return this.add(
+      new MetricField({
+        icon: 'letterSpacing',
+        title: tr('Межбуквенный интервал'),
+        hint: tr('Интервал в пикселях'),
+        read: () => {
+          const v = read();
+          return v === null || v === MIXED ? v : formatLetterSpacing(pixels(v));
+        },
+        write: (text) => {
+          const now = read();
+          if (now === null) return false;
+          const next = letterSpacingFromText(text, now === MIXED ? { unit: 'PX', value: 0 } : pixels(now));
+          if (!next) return false;
+          write(next);
+          return true;
+        },
+        scrubStart: () => {
+          const now = read();
+          origin = now && now !== MIXED ? pixels(now) : null;
+        },
+        scrub: (delta) => {
+          if (origin) write(nudgeLetterSpacing(origin, delta));
+        },
+      }),
+    );
   }
 
   /** Start and end of lines and open contours (FR-DRW-062). */
@@ -2610,7 +2779,7 @@ export class PropertiesPanel {
             }),
         },
         icon('padding', 14),
-        h('span', {}, perSide ? tr('Одинаково со всех сторон') : tr('Разная по сторонам')),
+        h('span', {}, perSide ? tr('Разная по сторонам') : tr('Одинаково со всех сторон')),
       );
       body.append(h('div', { class: 'row end' }, toggle));
       if (perSide) {
@@ -2746,6 +2915,22 @@ export class PropertiesPanel {
   }
 
   private buildPaints(all: NodeId[], key: 'fills' | 'strokes', title: string): void {
+    const editor = this.editor;
+    if (key === 'fills' && editor.editingText && all.every((id) => editor.doc.type(id) === 'TEXT')) {
+      const body = this.section(title);
+      const field = this.add(new ColorField({
+        title: tr('Цвет выделенного текста'),
+        read: () => {
+          const fills = editor.textStyleValue('fills');
+          if (fills === MIXED_RUN) return MIXED;
+          const paint = fills?.find((item) => item.visible && item.type === 'SOLID');
+          return paint?.type === 'SOLID' ? { color: { ...paint.color, a: 1 }, opacity: paint.color.a * paint.opacity } : null;
+        },
+        write: (color, opacity) => editor.applyTextStyle({ fills: [solid({ ...color, a: 1 }, opacity)] }, tr('Цвет текста')),
+      }));
+      body.append(field.el);
+      return;
+    }
     const d = this.editor.doc;
     // A group has no paints of its own, as in Figma: only the layers that can carry them count (BUG-109).
     const paintable = (list: readonly NodeId[]) => list.filter((id) => d.type(id) !== 'GROUP');
@@ -2764,7 +2949,7 @@ export class PropertiesPanel {
         title: key === 'fills' ? tr('Добавить заливку') : tr('Добавить обводку'),
         onclick: () => {
           const color = key === 'strokes' || ids.every((id) => d.type(id) === 'TEXT') ? rgba(0, 0, 0) : rgba(0.85, 0.85, 0.85);
-          commit(title, (tx, id) => tx.set(id, key, [...(shared === MIXED ? [] : d.get(id, key)), solid(color)]));
+          commit(title, (tx, id) => tx.set(id, key, [...d.get(id, key), solid(color)]));
         },
       },
       icon('plus'),
@@ -2821,8 +3006,14 @@ export class PropertiesPanel {
             tx.set(id, key, list);
           }),
         toast: (message) => this.editor.toast(message),
+        createColorVariable: key === 'fills' && !d.readOnly ? () => {
+          const variable = this.editor.variables.createColorFromPaint(`fills/${index}`, targets());
+          if (variable) this.editor.toast(tr('Переменная создана и привязана к заливке.'), 'info', { label: tr('Найти такой же цвет'), run: () => this.onColorMatches(variable) });
+        } : undefined,
         wrapColor: (field) => this.bindable(`${key}/${index}`, field).el,
         wrapStop: (field, stop) => this.bindable(`${key}/${index}/stops/${stop}`, field).el,
+        replaceUses: !d.readOnly && !styleMode && d.get(d.rootId, 'fileKind') === 'DESIGN'
+          ? (paint) => void replaceImageUses(this.editor, paint) : undefined,
         // Layers only: a colour style has no frame to crop to.
         crop: d.type(ids[0]!) === 'STYLE' ? undefined : () => this.cropImage(targets()[0]!, index),
         erase: d.type(ids[0]!) === 'STYLE' ? undefined : () => this.eraseImage(targets()[0]!, index),
@@ -2931,7 +3122,7 @@ export class PropertiesPanel {
       },
       icon(has ? 'minus' : 'plus'),
     );
-    const body = this.section(tr('Искажение'), toggle);
+    const body = this.section(tr('Искажение слоя'), toggle);
     if (!has) {
       // A group's layers may be warped (a repeat's copies follow its own layers): say so, and lead to them.
       const inner: NodeId[] = [];
@@ -2963,11 +3154,11 @@ export class PropertiesPanel {
         tr('Вид искажения'),
         [
           { value: 'PERSPECTIVE', label: tr('Перспектива') },
-          { value: 'CYLINDER', label: tr('Цилиндр') },
+          { value: 'CYLINDER', label: tr('На цилиндре') },
         ] as const,
         () => common(this.ids, (id) => d.get(id, 'warp')?.type ?? 'PERSPECTIVE'),
         (v) => {
-          setWarp(v === 'PERSPECTIVE' ? tr('Перспектива') : tr('Цилиндр'), (_, current) => (current?.type === v ? current : defaultWarp(v)));
+          setWarp(v === 'PERSPECTIVE' ? tr('Перспектива') : tr('На цилиндре'), (_, current) => (current?.type === v ? current : defaultWarp(v)));
           editor.setWarpEdit(v === 'PERSPECTIVE' && single ? single : null);
         },
         true,
@@ -2976,15 +3167,54 @@ export class PropertiesPanel {
     body.append(type.el);
     if (kind === 'PERSPECTIVE') {
       if (single) {
+        body.append(h('div', { class: 'subsection-title' }, tr('Поворот в 3D')), this.perspectivePad(single));
         const editing = editor.warpEdit === single;
         body.append(
           h(
             'button',
             { class: `text-button wide${editing ? ' on' : ''}`, type: 'button', 'aria-pressed': String(editing), onclick: () => editor.setWarpEdit(editing ? null : single) },
-            h('span', {}, editing ? tr('Готово (Esc)') : tr('Двигать углы на холсте')),
+            h('span', {}, editing ? tr('Готово (Esc)') : canExtrude(d.type(single)) ? tr('Настроить углы и толщину на холсте') : tr('Настроить углы на холсте')),
           ),
-          h('p', { class: 'hint' }, tr('Тяните ручки в углах, чтобы положить слой на экран, книгу или визитку под углом. Ручки включает и двойной щелчок.')),
+          h('p', { class: 'hint' }, tr('Тяните ручки в углах, чтобы положить слой на экран, книгу или визитку под углом. Ручки включает и двойной щелчок.'),
+            editing && canExtrude(d.type(single)) ? ' ' + tr('Ромб меняет толщину фигуры.') : ''),
         );
+        const names = [tr('Верхний левый'), tr('Верхний правый'), tr('Нижний правый'), tr('Нижний левый')];
+        const coordinate = (index: number, axis: 'x' | 'y', name: string) => {
+          const label = axis.toUpperCase();
+          return this.add(new NumberField({
+            label,
+            title: tr('{0}, координата {1}', name, label),
+            suffix: '%',
+            read: () => {
+              const warp = d.get(single, 'warp');
+              return warp?.type === 'PERSPECTIVE' ? round2(warp.corners[index]![axis] * 100) : null;
+            },
+            scrubAsCommits: true,
+            write: (compute, phase) => {
+              const warp = d.get(single, 'warp');
+              if (phase !== 'commit' || warp?.type !== 'PERSPECTIVE') return;
+              const corners = [...warp.corners] as typeof warp.corners;
+              const point = corners[index]!;
+              const value = round2(compute(point[axis] * 100)) / 100;
+              if (!Number.isFinite(value) || value === point[axis]) return;
+              corners[index] = { ...point, [axis]: value };
+              if (!isConvexQuad(corners)) {
+                editor.toast(tr('Углы должны образовывать выпуклый четырёхугольник.'));
+                return;
+              }
+              const updated = withPerspectiveCorners(warp, corners);
+              if (updated) setWarp(tr('Координаты углов'), () => updated);
+            },
+          })).el;
+        };
+        body.append(h('details', { class: 'warp-coordinates' },
+          h('summary', {}, tr('Координаты углов')),
+          h('p', { class: 'hint small' }, tr('X и Y отсчитываются от верхнего левого угла исходного слоя в процентах его ширины и высоты.')),
+          ...names.map((name, index) => h('div', { class: 'warp-coordinate' },
+            h('span', { class: 'subsection-title' }, name),
+            h('div', { class: 'grid-2' }, coordinate(index, 'x', name), coordinate(index, 'y', name)),
+          )),
+        ));
       }
       const iso = (face: 'FLAT' | 'LEFT' | 'RIGHT', label: string, title: string) =>
         h(
@@ -3002,9 +3232,9 @@ export class PropertiesPanel {
         h(
           'div',
           { class: 'grid-2' },
-          iso('FLAT', tr('Лёжа'), tr('Лежит на столе, как обложка книги или визитка')),
-          iso('LEFT', tr('Стена слева'), tr('Левая боковая грань коробки')),
-          iso('RIGHT', tr('Стена справа'), tr('Правая боковая грань коробки')),
+          iso('FLAT', tr('Верхняя грань'), tr('Лежит на столе, как обложка книги или визитка')),
+          iso('LEFT', tr('Левая грань'), tr('Левая боковая грань коробки')),
+          iso('RIGHT', tr('Правая грань'), tr('Правая боковая грань коробки')),
           h('button', { class: 'text-button', type: 'button', title: tr('Вернуть углы на места'), onclick: () => setWarp(tr('Сбросить углы'), () => defaultWarp('PERSPECTIVE')) }, h('span', {}, tr('Сбросить углы'))),
         ),
       );
@@ -3020,7 +3250,7 @@ export class PropertiesPanel {
       setWarp(label, (_, current) => (current?.type === 'CYLINDER' ? { ...current, ...change(current) } : current));
     const axis = this.add(
       new SegmentedField(
-        tr('Как стоит цилиндр'),
+        tr('Ориентация цилиндра'),
         [
           { value: 'VERTICAL', label: tr('Стоит') },
           { value: 'HORIZONTAL', label: tr('Лежит') },
@@ -3029,7 +3259,7 @@ export class PropertiesPanel {
           const warp = d.get(id, 'warp');
           return warp?.type === 'CYLINDER' ? warp.axis : 'VERTICAL';
         }),
-        (v) => update(tr('Как стоит цилиндр'), () => ({ axis: v })),
+        (v) => update(tr('Ориентация цилиндра'), () => ({ axis: v })),
         true,
       ),
     );
@@ -3060,12 +3290,12 @@ export class PropertiesPanel {
     const preset = (label: string, title: string, value: Omit<Cylinder, 'type'>) =>
       h('button', { class: 'text-button', type: 'button', title, onclick: () => setWarp(label, () => ({ type: 'CYLINDER', ...value })) }, h('span', {}, label));
     body.append(
-      this.line(tr('Цилиндр'), axis.el, tr('Стоит — как стаканчик или банка; лежит — как туба')),
+      this.line(tr('Ориентация'), axis.el, tr('Стоит — как стаканчик или банка; лежит — как туба')),
       h(
         'div',
         { class: 'grid-2' },
         num(tr('Изгиб'), tr('Какую часть окружности занимает слой: 0° — плоско, 180° — вся передняя половина'), 'bend', { min: 0, max: 179, scale: 1, suffix: '°' }).el,
-        num(tr('Взгляд'), tr('Края изгибаются, как у цилиндра, на который смотрят сверху (больше нуля) или снизу (меньше нуля)'), 'tilt', { min: -50, max: 50, scale: 100, suffix: '%' }).el,
+        num(tr('Наклон камеры'), tr('Края изгибаются, как у цилиндра, на который смотрят сверху (больше нуля) или снизу (меньше нуля)'), 'tilt', { min: -50, max: 50, scale: 100, suffix: '%' }).el,
         num(tr('Конус'), tr('Один конец уже другого, как у стаканчика: больше нуля — уже снизу (у лежащего — справа), меньше нуля — сверху (слева)'), 'taper', { min: -50, max: 50, scale: 100, suffix: '%' }).el,
         num(tr('Затенение'), tr('Насколько темнеют края, уходящие за изгиб'), 'shade', { min: 0, max: 100, scale: 100, suffix: '%' }).el,
       ),
@@ -3079,8 +3309,143 @@ export class PropertiesPanel {
     );
   }
 
-  /** «Show all» in Selection colors was pressed. */
-  private allSelectionColors = false;
+  private perspectivePad(id: NodeId): HTMLElement {
+    const { editor } = this;
+    type Angles = NonNullable<Extract<Warp, { type: 'PERSPECTIVE' }>['orientation']>;
+    const neutral: Angles = { x: 0, y: 0, z: 0, depth: 0 };
+    const cube = h('span', { class: 'perspective-cube', 'aria-hidden': 'true' },
+      ...['front', 'back', 'left', 'right', 'top', 'bottom'].map((face) =>
+        h('span', { class: `perspective-face perspective-face-${face}` })));
+    const camera = h('span', { class: 'perspective-camera', 'aria-hidden': 'true' }, cube);
+    const pad = h('button', {
+      class: 'perspective-pad', type: 'button', disabled: !editor.canTransform(id),
+      title: tr('Тяните куб или нажимайте стрелки для поворота в 3D'),
+      'aria-label': tr('Поворот в 3D'),
+    }, camera);
+    const read = () => {
+      const warp = editor.doc.get(id, 'warp');
+      return warp?.type === 'PERSPECTIVE' ? warp : null;
+    };
+    const normalize = (axis: keyof Angles, value: number) =>
+      axis === 'depth' ? Math.max(0, Math.min(100, value)) : ((value % 360 + 540) % 360) - 180;
+    const project = (orientation: Angles) => {
+      const warp = read();
+      return warp ? rotatePerspective(warp, orientation) : null;
+    };
+    const axes = ['x', 'y', 'z', 'depth'] as const;
+    const fields = axes.map((axis) => {
+      const title = axis === 'depth' ? tr('Сила перспективы') : axis.toUpperCase();
+      return this.add(new NumberField({
+        label: axis === 'depth' ? tr('Камера') : title, title, suffix: axis === 'depth' ? '%' : '°',
+        read: () => read()?.orientation?.[axis] ?? 0,
+        scrubAsCommits: true,
+        write: (compute, phase) => {
+          if (phase !== 'commit') return;
+          const before = read()?.orientation ?? neutral;
+          const value = compute(before[axis]);
+          if (!Number.isFinite(value)) return;
+          const warped = project({ ...before, [axis]: normalize(axis, value) });
+          if (warped) editor.commit(tr('Поворот в 3D'), (tx) => tx.set(id, 'warp', warped));
+        },
+      })).el;
+    });
+    if (canExtrude(editor.doc.type(id))) {
+      const label = tr('Толщина 3D');
+      fields.push(this.add(new NumberField({
+        label, title: tr('Толщина объёмной фигуры'), suffix: '%', min: 0, max: 100,
+        read: () => read()?.thickness ?? 0,
+        scrubAsCommits: true,
+        write: (compute, phase) => {
+          const current = read();
+          if (phase !== 'commit' || !current) return;
+          const before = current.thickness ?? 0;
+          const thickness = Math.max(0, Math.min(100, compute(before)));
+          if (!Number.isFinite(thickness) || thickness === before) return;
+          const warp = perspectiveThickness(current, thickness);
+          if (warp) editor.commit(label, (tx) => tx.set(id, 'warp', warp));
+        },
+      })).el);
+    }
+    const material = canExtrude(editor.doc.type(id)) ? (() => {
+      const title = tr('Цвет боковых граней');
+      const color = this.add(new ColorField({
+        title, noOpacity: true,
+        read: () => {
+          const warp = read();
+          return warp ? extrusionPaint(editor.doc, id, warp) : null;
+        },
+        write: (c) => {
+          const warp = read();
+          if (warp) editor.commit(title, (tx) => tx.set(id, 'warp', { ...warp, sideColor: { ...c, a: 1 } }));
+        },
+      }));
+      const auto = this.add({
+        el: h('button', {
+          class: 'icon-button', type: 'button', title: tr('Брать цвет из заливки'), 'aria-label': tr('Брать цвет из заливки'),
+          onclick: () => {
+            const warp = read();
+            if (warp?.sideColor) editor.commit(title, (tx) => tx.set(id, 'warp', { ...warp, sideColor: undefined }));
+          },
+        }, icon('reset', 15)),
+        refresh: () => { auto.el.disabled = !read()?.sideColor; },
+      });
+      auto.refresh();
+      return h('div', {}, h('div', { class: 'subsection-title' }, title), h('div', { class: 'row' }, color.el, auto.el));
+    })() : null;
+    const refresh = () => {
+      const warp = read();
+      if (!warp) return;
+      const { x, y, z, depth } = warp.orientation ?? neutral;
+      cube.style.transform = `rotateZ(${z}deg) rotateY(${y}deg) rotateX(${x}deg)`;
+      pad.style.perspective = `${220 - depth}px`;
+    };
+    this.add({ el: pad, refresh });
+    refresh();
+    let drag: { id: number; x: number; y: number; start: Angles; gesture: ReturnType<Editor['beginGesture']> } | null = null;
+    pad.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || drag) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, start: read()?.orientation ?? neutral, gesture: editor.beginGesture(tr('Поворот в 3D')) };
+      pad.setPointerCapture(e.pointerId);
+    });
+    pad.addEventListener('pointermove', (e) => {
+      if (!drag || drag.id !== e.pointerId) return;
+      const { start, x, y, gesture } = drag;
+      const warp = project({ ...start, x: normalize('x', start.x + e.clientY - y), y: normalize('y', start.y + e.clientX - x) });
+      if (!warp) return;
+      gesture.update((tx) => tx.set(id, 'warp', warp));
+      refresh();
+    });
+    const finish = (e: PointerEvent) => {
+      if (!drag || drag.id !== e.pointerId) return;
+      if (e.type === 'pointerup') drag.gesture.commit();
+      else drag.gesture.cancel();
+      drag = null;
+    };
+    pad.addEventListener('pointerup', finish);
+    pad.addEventListener('pointercancel', finish);
+    pad.addEventListener('lostpointercapture', finish);
+    pad.addEventListener('keydown', (e) => {
+      const arrows: Record<string, [number, number]> = { ArrowUp: [-5, 0], ArrowDown: [5, 0], ArrowLeft: [0, -5], ArrowRight: [0, 5] };
+      const delta = arrows[e.key];
+      if (!delta) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const start = read()?.orientation ?? neutral;
+      const warp = project({ ...start, x: normalize('x', start.x + delta[0]), y: normalize('y', start.y + delta[1]) });
+      if (warp) editor.commit(tr('Поворот в 3D'), (tx) => tx.set(id, 'warp', warp));
+    });
+    const reset = h('button', {
+      class: 'icon-button perspective-reset', type: 'button', disabled: pad.disabled,
+      title: tr('Сбросить поворот в 3D'), 'aria-label': tr('Сбросить поворот в 3D'),
+      onclick: () => {
+        const warp = project(neutral);
+        if (warp) editor.commit(tr('Сбросить поворот в 3D'), (tx) => tx.set(id, 'warp', warp));
+      },
+    }, icon('reset', 15));
+    return h('div', { class: 'perspective-controls' }, h('div', { class: 'perspective-preview' }, pad, reset), h('div', { class: 'grid-2' }, ...fields), material);
+  }
+
+  private selectionColorsExpanded = false;
 
   /**
    * Selection colors (Figma): every solid colour of the selected layers and what they
@@ -3115,55 +3480,61 @@ export class PropertiesPanel {
     if (groups.size === 0) return;
     const paintOf = (ref: Ref): Paint | undefined => ('key' in ref ? d.get(ref.id, ref.key)[ref.index] : d.get(ref.id, 'textRuns')[ref.run]?.style.fills?.[ref.index]);
     const all = [...groups.values()].sort((a, b) => b.length - a.length);
-    const body = this.section(tr('Цвета выделения'));
-    const shown = this.allSelectionColors ? all : all.slice(0, 8);
-    for (const refs of shown) {
-      const field = this.add(
-        new ColorField({
-          title: tr('Цвет выделения: меняется везде, где он есть ({0})', refs.length),
-          read: () => {
-            const p = paintOf(refs[0]!);
-            return p?.type === 'SOLID' ? { color: { ...p.color, a: 1 }, opacity: p.opacity * p.color.a } : null;
-          },
-          write: (c, opacity) =>
-            this.editor.commit(tr('Цвета выделения'), (tx) => {
-              const recolor = (p: Paint): Paint => (p.type === 'SOLID' ? { ...p, color: { ...c, a: 1 }, opacity } : p);
-              const byNode = new Map<NodeId, Ref[]>();
-              for (const r of refs) byNode.set(r.id, [...(byNode.get(r.id) ?? []), r]);
-              for (const [id, list] of byNode) {
-                for (const key of ['fills', 'strokes'] as const) {
-                  const mine = list.filter((r): r is Extract<Ref, { key: string }> => 'key' in r && r.key === key);
-                  if (mine.length) tx.set(id, key, d.get(id, key).map((p, i) => (mine.some((r) => r.index === i) ? recolor(p) : p)));
-                }
-                const runs = list.filter((r): r is Extract<Ref, { run: number }> => 'run' in r);
-                if (runs.length)
-                  tx.set(id, 'textRuns', d.get(id, 'textRuns').map((r, ri) => (runs.some((x) => x.run === ri) ? { ...r, style: { ...r.style, fills: r.style.fills?.map((p, i) => (runs.some((x) => x.run === ri && x.index === i) ? recolor(p) : p)) } } : r)));
-              }
-            }),
-        }),
-      );
-      body.append(h('div', { class: 'selection-color' }, field.el, h('span', { class: 'hint small', title: tr('Где используется этот цвет') }, String(refs.length))));
-    }
-    if (all.length > 8) {
-      body.append(
-        h(
-          'button',
-          {
-            class: 'text-button wide',
-            type: 'button',
-            onclick: () => {
-              this.allSelectionColors = !this.allSelectionColors;
-              this.update();
+    const previewCount = Math.min(3, all.length);
+    const swatches = all.slice(0, previewCount).map((refs) => {
+      const swatch = h('span', { class: 'selection-color-swatch', 'aria-hidden': 'true' });
+      this.add({ el: swatch, refresh: () => {
+        const paint = paintOf(refs[0]!);
+        swatch.style.backgroundColor = paint?.type === 'SOLID'
+          ? `color-mix(in srgb, ${colorToHex(paint.color)} ${paint.color.a * paint.opacity * 100}%, transparent)`
+          : '';
+      } }).refresh();
+      return swatch;
+    });
+    const preview = selectionPreview(swatches, all.length);
+    const body = this.collapsibleSection(tr('Цвета выделения'), 'selection-color-rows', this.selectionColorsExpanded, (open) => {
+      this.selectionColorsExpanded = open;
+    }, [], preview, () => {
+      if (body.childElementCount === 0) renderRows();
+    });
+    body.classList.add('selection-colors');
+    const renderRows = () => {
+      for (const refs of all) {
+        const field = this.add(
+          new ColorField({
+            title: tr('Цвет выделения: меняется везде, где он есть ({0})', refs.length),
+            read: () => {
+              const p = paintOf(refs[0]!);
+              return p?.type === 'SOLID' ? { color: { ...p.color, a: 1 }, opacity: p.opacity * p.color.a } : null;
             },
-          },
-          h('span', {}, this.allSelectionColors ? tr('Показать меньше') : tr('Показать все цвета ({0})', all.length)),
-        ),
-      );
-    }
+            write: (c, opacity) =>
+              this.editor.commit(tr('Цвета выделения'), (tx) => {
+                const recolor = (p: Paint): Paint => (p.type === 'SOLID' ? { ...p, color: { ...c, a: 1 }, opacity } : p);
+                const byNode = new Map<NodeId, Ref[]>();
+                for (const r of refs) byNode.set(r.id, [...(byNode.get(r.id) ?? []), r]);
+                for (const [id, list] of byNode) {
+                  for (const key of ['fills', 'strokes'] as const) {
+                    const mine = list.filter((r): r is Extract<Ref, { key: string }> => 'key' in r && r.key === key);
+                    if (mine.length) tx.set(id, key, d.get(id, key).map((p, i) => (mine.some((r) => r.index === i) ? recolor(p) : p)));
+                  }
+                  const runs = list.filter((r): r is Extract<Ref, { run: number }> => 'run' in r);
+                  if (runs.length)
+                    tx.set(id, 'textRuns', d.get(id, 'textRuns').map((r, ri) => (runs.some((x) => x.run === ri) ? { ...r, style: { ...r.style, fills: r.style.fills?.map((p, i) => (runs.some((x) => x.run === ri && x.index === i) ? recolor(p) : p)) } } : r)));
+                }
+              }),
+          }),
+        );
+        const label = tr('Выделить слои этого цвета');
+        const selectLayers = h('button', { type: 'button', class: 'icon-button selection-color-layers', title: label, 'aria-label': label,
+          onclick: () => this.editor.setSelection([...new Set(refs.map(({ id }) => id))].filter((id) => d.store.isAlive(id))),
+        }, icon('colorTarget', 15));
+        body.append(h('div', { class: 'selection-color' }, field.el, selectLayers));
+      }
+    };
+    if (this.selectionColorsExpanded) renderRows();
   }
 
-  /** «Show all» in Selection fonts was pressed. */
-  private allSelectionFonts = false;
+  private selectionFontsExpanded = false;
 
   /**
    * Selection fonts — Selection colors for type: every font (family, weight, italic) of
@@ -3206,7 +3577,7 @@ export class PropertiesPanel {
     }
     if (groups.size === 0) return;
     const all = [...groups.values()].sort((a, b) => b.refs.length - a.refs.length);
-    const body = this.section(tr('Шрифты выделения'));
+
     const change = (refs: Ref[], key: 'fontFamily' | 'fontWeight', value: string | number, label: string) =>
       this.editor.commit(label, (tx) => {
         const byNode = new Map<NodeId, number[]>();
@@ -3234,43 +3605,39 @@ export class PropertiesPanel {
       this.signature = '';
       this.update();
     };
-    const shown = this.allSelectionFonts ? all : all.slice(0, 8);
-    for (const { font, refs } of shown) {
-      const family = this.add(new FontPicker(() => d, () => fontOf(refs[0]!)?.family ?? null, (v) => regroup(refs, 'fontFamily', v)));
-      const weight = this.add(new WeightField(() => fontOf(refs[0]!)?.family ?? null, () => fontOf(refs[0]!)?.weight ?? null, (v) => regroup(refs, 'fontWeight', v)));
-      const what = `${font.family} ${font.weight}${font.italic ? ` ${tr('курсив')}` : ''}`;
-      body.append(
-        h(
-          'div',
-          { class: 'selection-font', title: tr('Шрифт выделения: меняется везде, где он есть — {0} ({1})', what, refs.length) },
-          family.el,
-          h('div', { class: 'selection-color' }, weight.el, font.italic ? h('span', { class: 'hint small' }, tr('курсив')) : null, h('span', { class: 'hint small', title: tr('Где используется этот шрифт') }, String(refs.length))),
-        ),
-      );
-    }
-    if (all.length > 8) {
-      body.append(
-        h(
-          'button',
-          {
-            class: 'text-button wide',
-            type: 'button',
-            onclick: () => {
-              this.allSelectionFonts = !this.allSelectionFonts;
-              this.update();
-            },
-          },
-          h('span', {}, this.allSelectionFonts ? tr('Показать меньше') : tr('Показать все шрифты ({0})', all.length)),
-        ),
-      );
-    }
+    const samples = all.slice(0, 3).map(({ font }) => {
+      const sample = h('span', { class: 'selection-font-sample', title: font.family }, 'Aa');
+      sample.style.fontFamily = font.family;
+      sample.style.fontWeight = String(font.weight);
+      sample.style.fontStyle = font.italic ? 'italic' : 'normal';
+      return sample;
+    });
+    const preview = selectionPreview(samples, all.length);
+    const body = this.collapsibleSection(tr('Шрифты выделения'), 'selection-font-rows', this.selectionFontsExpanded, (open) => {
+      this.selectionFontsExpanded = open;
+    }, [], preview, () => {
+      if (body.childElementCount === 0) renderRows();
+    });
+    const renderRows = () => {
+      const list = h('div', { class: 'selection-font-list' });
+      body.append(list);
+      for (const { font, refs } of all) {
+        const family = this.add(new FontPicker(() => d, () => fontOf(refs[0]!)?.family ?? null, (v) => regroup(refs, 'fontFamily', v)));
+        const weight = this.add(new WeightField(() => fontOf(refs[0]!)?.family ?? null, () => fontOf(refs[0]!)?.weight ?? null, (v) => regroup(refs, 'fontWeight', v)));
+        const what = `${font.family} ${font.weight}${font.italic ? ` ${tr('курсив')}` : ''}`;
+        list.append(h('div', { class: 'selection-font', title: tr('Шрифт выделения: меняется везде, где он есть — {0} ({1})', what, refs.length) },
+          family.el, weight.el, h('span', { class: 'hint small', title: tr('Где используется этот шрифт') }, `${font.italic ? '𝑰 ' : ''}${refs.length}`),
+        ));
+      }
+    };
+    if (this.selectionFontsExpanded) renderRows();
   }
 
   /** How an effect mixes with what is under it (shadows and noise, as in Figma). */
   private effectBlend(read: () => Effect | null, update: (next: Effect | null) => void, index: number): HTMLElement {
     const field = this.add(
       new SelectField<BlendMode>(
-        tr('Режим наложения эффекта {0}', index + 1),
+        tr('Режим смешивания эффекта {0}', index + 1),
         blendChoices(),
         () => {
           const e = read();
@@ -3282,7 +3649,7 @@ export class PropertiesPanel {
         },
       ),
     );
-    return this.line(tr('Наложение'), field.el, tr('Как эффект смешивается с тем, что под ним'));
+    return this.line(tr('Смешивание'), field.el, tr('Как эффект смешивается с тем, что под ним'));
   }
 
   /**
@@ -3326,7 +3693,19 @@ export class PropertiesPanel {
       icon('plus'),
     );
     const styleMode = this.editingStyle !== null;
-    const body = styleMode ? this.section(tr('Эффекты'), add) : this.section(tr('Эффекты'), styleButton(this.editor, 'effectStyleId'), add);
+    const id = ids.length === 1 ? ids[0] : undefined;
+    const canTilt = !styleMode && id && !this.editor.isPinned(id) && this.editor.canTransform(id);
+    const tilt = canTilt ? h('button', {
+      class: 'icon-button effect-3d', type: 'button', title: tr('Поворот в 3D'), 'aria-label': tr('Поворот в 3D'),
+      onclick: () => {
+        if (d.get(id, 'warp')?.type !== 'PERSPECTIVE') {
+          this.editor.commit(tr('Поворот в 3D'), (tx) => tx.set(id, 'warp', defaultWarp('PERSPECTIVE')));
+          this.update();
+        }
+        this.el.querySelector<HTMLButtonElement>('.perspective-pad')?.focus();
+      },
+    }, '3D') : null;
+    const body = styleMode ? this.section(tr('Эффекты'), add) : this.section(tr('Эффекты'), styleButton(this.editor, 'effectStyleId'), ...(tilt ? [tilt] : []), add);
     if (!styleMode && this.editor.selectionStyle('effectStyleId') !== null) {
       body.append(this.add(new StyleRow(this.editor, 'effectStyleId', (style) => this.editStyle(style))).el);
       return;
@@ -3736,49 +4115,51 @@ export class PropertiesPanel {
     });
   }
 
+  private exportExpanded: boolean | null = null;
+
   private buildExport(ids: NodeId[]): void {
     const d = this.editor.doc;
     const settings = () => d.get(this.ids[0]!, 'exportSettings');
+    const shared = common(ids, (id) => d.get(id, 'exportSettings'), valueEquals);
     const write = (next: ExportSetting[]) => this.commit(tr('Настройки экспорта'), (tx, id) => tx.set(id, 'exportSettings', next));
     const add = h(
       'button',
-      { class: 'icon-button', type: 'button', title: tr('Добавить настройку экспорта'), onclick: () => {
-        const list = settings();
-        const last = list[list.length - 1];
-        // Like Figma: the next row offers the next scale.
-        write([...list, last ? { ...last, scale: last.format === 'SVG' || last.format === 'PDF' ? 1 : last.scale + 1, suffix: '' } : DEFAULT_EXPORT]);
+      { class: 'icon-button', type: 'button', title: tr('Добавить настройку экспорта'), 'aria-label': tr('Добавить настройку экспорта'), onclick: () => {
+        this.exportExpanded = true;
+        this.commit(tr('Настройки экспорта'), (tx, id) => {
+          const list = d.get(id, 'exportSettings');
+          const last = list.at(-1);
+          tx.set(id, 'exportSettings', [...list, last ? { ...last, scale: last.format === 'SVG' || last.format === 'PDF' ? 1 : last.scale + 1, suffix: '' } : DEFAULT_EXPORT]);
+        });
       } },
       icon('plus'),
     );
-    const body = this.section(tr('Экспорт'), add);
-    // Last in the panel: extra room below it (styles.css).
-    body.parentElement!.classList.add('export-section');
-    const list = settings();
-    const runExport = (override?: ExportSetting[]) => this.runExport(override);
-    if (list.length === 0) {
-      // One button; the format lives in a dropdown next to it (the choice is remembered).
-      // PowerPoint is not a picture of a layer: it opens its own window (frames → slides), as before from the toolbar.
-      const presets: [string, ExportSetting | null][] = [
-        ['PNG 1x', { format: 'PNG', scale: 1, suffix: '' }],
-        ['PNG 2x', { format: 'PNG', scale: 2, suffix: '' }],
-        ['PNG 3x', { format: 'PNG', scale: 3, suffix: '' }],
-        ['JPG 2x', { format: 'JPG', scale: 2, suffix: '' }],
-        ['WebP 2x', { format: 'WEBP', scale: 2, suffix: '' }],
-        ['SVG', { format: 'SVG', scale: 1, suffix: '' }],
-        ['PDF', { format: 'PDF', scale: 2, suffix: '' }],
-        ['HTML', { format: 'HTML', scale: 1, suffix: '' }],
-        ['PPTX', null],
-      ];
-      const pick = h('select', { class: 'field-select', 'aria-label': tr('Формат экспорта'), title: tr('Формат') }, ...presets.map(([name]) => h('option', { value: name, selected: name === quickPreset }, name === 'PPTX' ? tr('PowerPoint (PPTX)…') : name)));
-      pick.addEventListener('change', () => (quickPreset = pick.value));
-      const go = h('button', { class: 'text-button', type: 'button', onclick: () => {
-        const setting = (presets.find(([n]) => n === pick.value) ?? presets[1]!)[1];
-        if (setting) void runExport([setting]);
-        else void import('../pptx/dialog.ts').then(({ PptxExportDialog }) => new PptxExportDialog(this.editor, this.canvas.renderer));
-      } }, h('span', {}, tr('Экспортировать')));
-      body.append(h('div', { class: 'export-row quick' }, h('div', { class: 'field select-wrap' }, pick), go));
+    const nameTemplate = tr('Имя файлов при экспорте');
+    const naming = h('button', {
+      class: 'icon-button', type: 'button', title: nameTemplate, 'aria-label': nameTemplate,
+      disabled: d.readOnly,
+      onclick: async () => {
+        const value = await askText({
+          title: nameTemplate, label: tr('Имя'), placeholder: '{name}', allowEmpty: true,
+          value: d.get(d.rootId, 'exportNameTemplate'),
+          hint: tr('Слова: {name} — имя слоя, {page} — страница, {frame} — фрейм верхнего уровня, {parent} — родитель, {file} — файл, {n} — номер, {date} — дата. «/» создаёт папку в ZIP.'),
+        });
+        if (value !== null && this.editor.doc === d) this.editor.commit(nameTemplate, (tx) => tx.set(d.rootId, 'exportNameTemplate', value.trim()));
+      },
+    }, icon('text', 14));
+    const configured = ids.some((id) => d.get(id, 'exportSettings').length > 0);
+    const title = tr('Экспорт');
+    const body = this.collapsibleSection(title, 'export-settings', this.exportExpanded ?? configured, (open) => {
+      this.exportExpanded = open;
+    }, configured ? [naming, add] : [add]);
+    body.parentElement!.classList.toggle('export-section', configured);
+    if (!configured) {
+      body.append(h('p', { class: 'hint small' }, tr('Нет настроек экспорта')));
       return;
     }
+    if (shared === MIXED) body.append(h('p', { class: 'hint small' }, tr('У слоёв разные настройки. Каждый слой экспортируется со своими настройками.')));
+    const list = Array.isArray(shared) ? shared : [];
+    const runExport = (override?: ExportSetting[]) => this.runExport(override, ids);
     list.forEach((setting, index) => {
       const update = (patch: Partial<ExportSetting>) => {
         const next = [...settings()];
@@ -3792,7 +4173,7 @@ export class PropertiesPanel {
       const listId = `export-scales-${index}`;
       const scale = h('input', { class: 'field-input export-scale', type: 'text', value: exportScaleLabel(setting), list: listId, spellcheck: false, 'aria-label': tr('Масштаб'), title: vectorFormat ? tr('Чёткость картинок внутри PDF') : tr('Масштаб: 2x, или ширина «512w», или высота «300h»') });
       const options = h('datalist', { id: listId }, ...['0.5x', '1x', '1.5x', '2x', '3x', '4x', '512w', '1024w', '2048w', '512h'].map((v) => h('option', { value: v })));
-      scale.disabled = setting.format === 'SVG' || setting.format === 'HTML';
+      scale.disabled = setting.format === 'SVG' || setting.format === 'HTML' || setting.format === 'PPTX';
       scale.addEventListener('keydown', (e) => {
         e.stopPropagation();
         if (e.key === 'Enter') scale.blur();
@@ -3809,13 +4190,16 @@ export class PropertiesPanel {
         const cur = settings();
         write(cur.map((x, i) => (i === index ? next : x)));
       });
-      const format = h('select', { class: 'field-select', 'aria-label': tr('Формат') }, ...(['PNG', 'JPG', 'WEBP', 'SVG', 'PDF', 'HTML'] as const).map((f) => h('option', { value: f, selected: f === setting.format }, f === 'WEBP' ? 'WebP' : f)));
+      const format = h('select', { class: 'field-select', 'aria-label': tr('Формат') }, ...(['PNG', 'JPG', 'WEBP', 'SVG', 'PDF', 'HTML', 'PPTX'] as const).filter((f) => f !== 'PPTX' || ids.some((id) => d.type(id) !== 'SLICE')).map((f) => h('option', { value: f, selected: f === setting.format }, f === 'WEBP' ? 'WebP' : f)));
       format.addEventListener('change', () => update({ format: format.value as ExportSetting['format'] }));
       const suffix = h('input', { class: 'field-input export-suffix', type: 'text', placeholder: tr('К имени'), value: setting.suffix, 'aria-label': tr('Добавка к имени файла'), title: tr('Добавляется к имени файла, например «@2x» или «-dark»') });
       suffix.addEventListener('keydown', (e) => e.stopPropagation());
       suffix.addEventListener('change', () => update({ suffix: suffix.value.trim() }));
-      const remove = h('button', { class: 'icon-button', type: 'button', title: tr('Удалить настройку'), onclick: () => write(settings().filter((_, i) => i !== index)) }, icon('minus'));
-      body.append(h('div', { class: 'export-row' }, h('div', { class: 'field' }, scale, options), h('div', { class: 'field select-wrap' }, format), h('div', { class: 'field' }, suffix), remove));
+      const remove = h('button', { class: 'icon-button', type: 'button', title: tr('Удалить настройку'), 'aria-label': tr('Удалить настройку'), onclick: () => {
+        this.exportExpanded = true;
+        write(settings().filter((_, i) => i !== index));
+      } }, icon('close', 14));
+      body.append(h('div', { class: 'export-row' }, h('div', { class: 'field' }, scale, options), h('div', { class: 'field' }, suffix), h('div', { class: 'field select-wrap' }, format), remove));
       // Only when something lies over the layer (step 9): the choice is not there to read otherwise.
       const raster = setting.format === 'PNG' || setting.format === 'JPG' || setting.format === 'WEBP';
       if (raster && ids.length === 1 && d.type(ids[0]!) !== 'SLICE' && (setting.withOverlaps || layersOver(this.editor.scene, ids[0]!).length > 0)) {
@@ -3840,20 +4224,25 @@ export class PropertiesPanel {
         );
       }
     });
-    // How the files are named — for the whole file.
-    const template = h('input', {
-      class: 'field-input',
-      type: 'text',
-      placeholder: '{name}',
-      value: String(d.get(d.rootId, 'exportNameTemplate') ?? ''),
-      'aria-label': tr('Имя файлов при экспорте'),
-      title: tr('Слова: {name} — имя слоя, {page} — страница, {frame} — фрейм верхнего уровня, {parent} — родитель, {file} — файл, {n} — номер, {date} — дата. «/» создаёт папку в ZIP.'),
-    });
-    template.addEventListener('keydown', (e) => e.stopPropagation());
-    template.addEventListener('change', () => this.editor.commit(tr('Имя файлов при экспорте'), (tx) => tx.set(d.rootId, 'exportNameTemplate', template.value.trim())));
-    body.append(this.line(tr('Имя'), template));
-    const label = ids.length === 1 ? tr('Экспортировать «{0}»', d.get(ids[0]!, 'name')) : tr('Экспортировать {0} слоя', ids.length);
-    body.append(h('button', { class: 'text-button wide', type: 'button', onclick: () => void runExport() }, h('span', {}, label)));
+    body.append(exportAction({
+      current: () => 'configured',
+      label: tr('Экспортировать'),
+      run: () => runExport(),
+      error: (message) => this.editor.toast(message, 'error'),
+    }));
+    if (ids.length === 1 && d.type(ids[0]!) !== 'SLICE') {
+      const id = ids[0]!;
+      const title = tr('Предпросмотр');
+      const preview = h('details', { class: 'export-preview-disclosure' }, h('summary', {}, title));
+      preview.addEventListener('toggle', () => {
+        if (!preview.open || this.editor.doc !== d || !d.store.isAlive(id)) return;
+        const longestSide = Math.max(1, d.get(id, 'width'), d.get(id, 'height'));
+        const picture = layerPicture(this.canvas.renderer, this.editor.scene, id, Math.min(1, 320 / longestSide));
+        preview.querySelector('.export-layer-preview')?.remove();
+        if (picture) preview.append(h('div', { class: 'export-layer-preview' }, h('img', { src: picture.href, alt: d.get(id, 'name') })));
+      });
+      body.append(preview);
+    }
   }
 
 }

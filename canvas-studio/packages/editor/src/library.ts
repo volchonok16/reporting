@@ -52,7 +52,7 @@ export interface LibraryPayload {
   nodes: LibraryNode[];
   styles: { id: NodeId; props: Partial<NodeProps> }[];
   variables: { id: NodeId; collection: NodeId; props: Partial<NodeProps> }[];
-  collections: { id: NodeId; name: string; modes: VariableMode[] }[];
+  collections: { id: NodeId; name: string; modes: VariableMode[]; figmaAssetKey?: string }[];
   blobs: { hash: string; mime: string; data: string }[];
 }
 
@@ -118,7 +118,7 @@ function nodesOf(doc: Document, unit: NodeId): LibraryNode[] {
 }
 
 /** Image hashes used by paints in the nodes. */
-function imageHashes(nodes: readonly LibraryNode[]): Set<string> {
+function imageHashes(nodes: Iterable<{ props: Partial<NodeProps> }>): Set<string> {
   const out = new Set<string>();
   for (const n of nodes) {
     for (const key of ['fills', 'strokes'] as const) {
@@ -137,7 +137,28 @@ export function buildLibrary(doc: Document, thumb?: (unit: NodeId) => string | u
   const units = withDependencies(doc, offered);
   const nodes = units.flatMap((u) => nodesOf(doc, u));
   const clip = toClipboard(doc, units);
-  const blobs = [...imageHashes(nodes)].flatMap((hash) => {
+  const figmaDesign = doc.get(doc.rootId, 'figmaDesignImport') || (doc.get(doc.rootId, 'fileKind') === 'DESIGN' && doc.get(doc.rootId, 'figImportReport') !== null);
+  const assetProps = (id: NodeId): Partial<NodeProps> => {
+    const props = structuredClone(doc.store.record(id)!.props);
+    delete props.deleted;
+    return props;
+  };
+  const styles = new Map((clip.styles ?? []).map((style) => [style.id, style]));
+  for (const id of doc.styles()) {
+    if ((figmaDesign || doc.get(id, 'figmaAssetKey')) && !doc.get(id, 'libraryRef') && !styles.has(id)) {
+      styles.set(id, { id, props: assetProps(id) });
+    }
+  }
+  const collections = new Map((clip.collections ?? []).map((collection) => [collection.id, collection]));
+  const variables = new Map((clip.variables ?? []).map((variable) => [variable.id, variable]));
+  for (const id of doc.collections()) {
+    if ((!figmaDesign && !doc.get(id, 'figmaAssetKey')) || doc.get(id, 'libraryRef')) continue;
+    collections.set(id, { id, name: doc.get(id, 'name'), modes: doc.get(id, 'modes') });
+    for (const child of doc.children(id)) {
+      if (!variables.has(child)) variables.set(child, { id: child, collection: id, props: assetProps(child) });
+    }
+  }
+  const blobs = [...imageHashes([...nodes, ...styles.values()])].flatMap((hash) => {
     const blob = doc.store.blobs.get(hash);
     return blob ? [{ hash, mime: blob.mime, data: blob.data }] : [];
   });
@@ -156,9 +177,12 @@ export function buildLibrary(doc: Document, thumb?: (unit: NodeId) => string | u
       };
     }),
     nodes,
-    styles: clip.styles ?? [],
-    variables: clip.variables ?? [],
-    collections: clip.collections ?? [],
+    styles: [...styles.values()],
+    variables: [...variables.values()],
+    collections: [...collections.values()].map((collection) => {
+      const key = doc.get(collection.id, 'figmaAssetKey');
+      return key ? { ...collection, figmaAssetKey: key } : collection;
+    }),
     blobs,
   };
 }
@@ -208,7 +232,7 @@ export function importFromLibrary(tx: Transaction, doc: Document, payload: Libra
   for (const b of payload.blobs) if (!doc.store.blobs.has(b.hash)) tx.addBlob(base64ToBytes(b.data), b.mime);
   // Variables and styles first: layers point to them. Ones already here keep their place in the lists.
   const at = (id: NodeId, parent: NodeId) => doc.store.record(id)?.index ?? doc.indexFor(parent);
-  for (const c of payload.collections) tx.revive(c.id, 'VARIABLE_COLLECTION', doc.rootId, at(c.id, doc.rootId), { name: c.name, modes: c.modes, libraryRef: ref });
+  for (const c of payload.collections) tx.revive(c.id, 'VARIABLE_COLLECTION', doc.rootId, at(c.id, doc.rootId), { name: c.name, modes: c.modes, libraryRef: ref, ...(c.figmaAssetKey ? { figmaAssetKey: c.figmaAssetKey } : {}) });
   for (const v of payload.variables) tx.revive(v.id, 'VARIABLE', v.collection, at(v.id, v.collection), v.props);
   for (const s of payload.styles) tx.revive(s.id, 'STYLE', doc.rootId, at(s.id, doc.rootId), { ...s.props, libraryRef: ref });
   const page = libraryPage(tx, doc);
@@ -337,16 +361,34 @@ export interface LibrarySwapPlan {
 /** The old library's things in the file: its units (and every node in them), styles, collections and variables. */
 function libraryThings(doc: Document, fileId: string): { units: NodeId[]; unitNodes: Set<NodeId>; styles: NodeId[]; collections: NodeId[]; variables: NodeId[] } {
   const units = (takenUnits(doc).get(fileId) ?? []).map((t) => t.id);
+  const fromHere = (id: NodeId) => doc.get(id, 'libraryRef')?.fileId === fileId;
+  const styles = [...doc.children(doc.rootId)].filter((id) => doc.type(id) === 'STYLE' && fromHere(id));
+  const collections = doc.collections().filter(fromHere);
+  const variables = collections.flatMap((c) => [...doc.children(c)]);
+  return { units, unitNodes: unitTree(doc, units), styles, collections, variables };
+}
+
+function unitTree(doc: Document, units: readonly NodeId[]): Set<NodeId> {
   const unitNodes = new Set<NodeId>();
   for (const u of units) {
     unitNodes.add(u);
     doc.store.walk(u, (id) => (unitNodes.add(id), true));
   }
-  const fromHere = (id: NodeId) => doc.get(id, 'libraryRef')?.fileId === fileId;
-  const styles = [...doc.children(doc.rootId)].filter((id) => doc.type(id) === 'STYLE' && fromHere(id));
-  const collections = doc.collections().filter(fromHere);
-  const variables = collections.flatMap((c) => [...doc.children(c)]);
-  return { units, unitNodes, styles, collections, variables };
+  return unitNodes;
+}
+
+export function figmaLibrarySnapshots(doc: Document): NodeId[] {
+  const page = doc.libraryPage();
+  return page ? doc.children(page).filter((id) => isUnit(doc, id) && !doc.get(id, 'libraryRef')) : [];
+}
+
+function figmaLibraryThings(doc: Document): ReturnType<typeof libraryThings> {
+  const units = figmaLibrarySnapshots(doc);
+  const isImported = (id: NodeId) => doc.get(id, 'figmaAssetKey') !== null && !doc.get(id, 'libraryRef');
+  const styles = doc.children(doc.rootId).filter((id) => doc.type(id) === 'STYLE' && isImported(id));
+  const collections = doc.collections().filter(isImported);
+  const variables = collections.flatMap((id) => doc.children(id).filter(isImported));
+  return { units, unitNodes: unitTree(doc, units), styles, collections, variables };
 }
 
 /** Ids every node outside `skip` refers to (through REF_PROPS and variable modes). */
@@ -372,7 +414,14 @@ function referencedIds(doc: Document, skip: ReadonlySet<NodeId>): Set<string> {
 
 /** What swapping library `fromFileId` for `to` would do (nothing is changed). */
 export function planLibrarySwap(doc: Document, fromFileId: string, to: LibraryPayload): LibrarySwapPlan {
-  const old = libraryThings(doc, fromFileId);
+  return planRelink(doc, fromFileId, to, libraryThings(doc, fromFileId));
+}
+
+export function planFigmaLibraryLink(doc: Document, to: LibraryPayload): LibrarySwapPlan {
+  return planRelink(doc, '', to, figmaLibraryThings(doc), true);
+}
+
+function planRelink(doc: Document, fromFileId: string, to: LibraryPayload, old: ReturnType<typeof libraryThings>, strict = false): LibrarySwapPlan {
   const skip = new Set([...old.unitNodes, ...old.styles, ...old.collections, ...old.variables]);
   const used = referencedIds(doc, skip);
   const ids = new Map<NodeId, NodeId>();
@@ -380,32 +429,51 @@ export function planLibrarySwap(doc: Document, fromFileId: string, to: LibraryPa
   const missing: string[] = [];
   const found = { components: 0, styles: 0, variables: 0 };
   // Components: by name; variants of a set by their «axis=value» pairs.
-  const tops = to.nodes.filter((n) => n.parent === null);
+  const offered = new Set(to.components.map((c) => c.id));
+  const tops = to.nodes.filter((n) => n.parent === null && (!strict || offered.has(n.id)));
   const childrenOf = (id: NodeId) => to.nodes.filter((n) => n.parent === id && n.type === 'COMPONENT');
-  const topNamed = (type: NodeType, name: string) => tops.find((n) => n.type === type && norm(String(n.props.name ?? '')) === norm(name));
+  const pick = <T>(matches: T[]): T | undefined => strict && matches.length !== 1 ? undefined : matches[0];
+  const named = (source: NodeId, candidates: LibraryNode[], normalize: (name: string) => string) => {
+    const key = doc.get(source, 'figmaAssetKey');
+    if (strict && key) {
+      const keyed = candidates.filter((n) => n.props.figmaAssetKey === key);
+      if (keyed.length) return pick(keyed);
+    }
+    return pick(candidates.filter((n) => (!strict || !key || !n.props.figmaAssetKey)
+      && normalize(String(n.props.name ?? '')) === normalize(doc.get(source, 'name'))));
+  };
+  const topNamed = (source: NodeId, type: NodeType) => named(source, tops.filter((n) => n.type === type), norm);
   const newUnits = new Set<NodeId>();
   for (const u of old.units) {
     const name = doc.get(u, 'name');
+    const type = doc.type(u);
     const comps = doc.type(u) === 'COMPONENT_SET' ? [...doc.children(u)].filter((c) => doc.type(c) === 'COMPONENT') : [u];
-    const set = doc.type(u) === 'COMPONENT_SET' ? topNamed('COMPONENT_SET', name) : undefined;
-    const single = doc.type(u) === 'COMPONENT' ? (topNamed('COMPONENT', name) ?? topNamed('COMPONENT_SET', name)) : undefined;
+    const ambiguous = strict && !doc.get(u, 'figmaAssetKey') && old.units.filter((id) => doc.type(id) === type && norm(doc.get(id, 'name')) === norm(name)).length !== 1;
+    const set = !ambiguous && type === 'COMPONENT_SET' ? topNamed(u, 'COMPONENT_SET') : undefined;
+    const single = !ambiguous && type === 'COMPONENT' ? (topNamed(u, 'COMPONENT') ?? (strict ? undefined : topNamed(u, 'COMPONENT_SET'))) : undefined;
     for (const c of comps) {
       let target: NodeId | undefined;
-      if (set) target = childrenOf(set.id).find((v) => variantKey(String(v.props.name ?? '')) === variantKey(doc.get(c, 'name')))?.id;
+      if (set) {
+        const key = variantKey(doc.get(c, 'name'));
+        if (!strict || doc.get(c, 'figmaAssetKey') || comps.filter((id) => variantKey(doc.get(id, 'name')) === key).length === 1) {
+          target = named(c, childrenOf(set.id), variantKey)?.id;
+        }
+      }
       else if (single?.type === 'COMPONENT') target = single.id;
       else if (single) target = childrenOf(single.id)[0]?.id;
       const isUsed = used.has(c);
-      if (target) {
+      if (target && (!strict || isUsed)) {
         ids.set(c, target);
         newUnits.add((set ?? single)!.id);
         if (isUsed) found.components++;
       } else if (isUsed) missing.push(doc.type(u) === 'COMPONENT_SET' ? `${name} / ${doc.get(c, 'name')}` : name);
     }
-    if (set) ids.set(u, set.id);
+    if (set && (!strict || comps.every((id) => ids.has(id)))) ids.set(u, set.id);
   }
   // Styles: the same kind and name.
   for (const st of old.styles) {
-    const match = to.styles.find((s) => (s.props.styleType ?? BASE_DEFAULTS.styleType) === doc.get(st, 'styleType') && norm(String(s.props.name ?? '')) === norm(doc.get(st, 'name')));
+    const match = pick(to.styles.filter((s) => (s.props.styleType ?? BASE_DEFAULTS.styleType) === doc.get(st, 'styleType')
+      && (strict ? s.props.figmaAssetKey === doc.get(st, 'figmaAssetKey') : norm(String(s.props.name ?? '')) === norm(doc.get(st, 'name')))));
     if (match) {
       ids.set(st, match.id);
       if (used.has(st)) found.styles++;
@@ -413,7 +481,7 @@ export function planLibrarySwap(doc: Document, fromFileId: string, to: LibraryPa
   }
   // Variables: the collection of the same name, the variable of the same name and type; modes by name.
   for (const col of old.collections) {
-    const match = to.collections.find((c) => norm(c.name) === norm(doc.get(col, 'name')));
+    const match = pick(to.collections.filter((c) => strict ? c.figmaAssetKey === doc.get(col, 'figmaAssetKey') : norm(c.name) === norm(doc.get(col, 'name'))));
     if (!match) {
       for (const v of doc.children(col)) if (used.has(v)) missing.push(`${doc.get(col, 'name')} / ${doc.get(v, 'name')}`);
       continue;
@@ -426,7 +494,8 @@ export function planLibrarySwap(doc: Document, fromFileId: string, to: LibraryPa
     }
     modes.set(col, modeMap);
     for (const v of doc.children(col)) {
-      const nv = to.variables.find((x) => x.collection === match.id && norm(String(x.props.name ?? '')) === norm(doc.get(v, 'name')) && (x.props.varType ?? BASE_DEFAULTS.varType) === doc.get(v, 'varType'));
+      const nv = pick(to.variables.filter((x) => x.collection === match.id && (x.props.varType ?? BASE_DEFAULTS.varType) === doc.get(v, 'varType')
+        && (strict ? x.props.figmaAssetKey === doc.get(v, 'figmaAssetKey') : norm(String(x.props.name ?? '')) === norm(doc.get(v, 'name')))));
       if (nv) {
         ids.set(v, nv.id);
         if (used.has(v)) found.variables++;
@@ -449,19 +518,31 @@ export function swapLibrary(editor: Editor, plan: LibrarySwapPlan, to: LibraryPa
   return changed;
 }
 
+export function linkFigmaLibrary(editor: Editor, payload: LibraryPayload): number {
+  if (editor.doc.readOnly || !payload.fileId) return 0;
+  const plan = planFigmaLibraryLink(editor.doc, payload);
+  if (plan.instances === 0) return 0;
+  let changed = 0;
+  editor.commit(tr('Связать с библиотекой «{0}»', payload.name ?? ''), (tx) => {
+    changed = relink(tx, editor.doc, plan, payload, 'attach');
+  });
+  return changed;
+}
+
 /**
  * Points what the file uses from `plan.fromFileId` at `to` by `plan.ids` (inside the caller's transaction).
  * `swap` — the new library replaces the old one in the list, and unused old parts leave; `move` — the old library
  * stays linked (other components may still come from it), and only the moved parts leave once unused.
+ * `attach` links imported instances and keeps the original snapshots available for unmatched instances.
  */
-function relink(tx: Transaction, doc: Document, plan: LibrarySwapPlan, to: LibraryPayload, mode: 'swap' | 'move'): number {
+function relink(tx: Transaction, doc: Document, plan: LibrarySwapPlan, to: LibraryPayload, mode: 'swap' | 'move' | 'attach'): number {
   const toId = to.fileId ?? '';
   let changed = 0;
   importFromLibrary(tx, doc, to, plan.units, true);
-  const old = libraryThings(doc, plan.fromFileId);
+  const old = mode === 'attach' ? null : libraryThings(doc, plan.fromFileId);
   // A library made as a copy of the old one has the same ids: those nodes are the new library's now.
   const fresh = new Set<NodeId>([...to.nodes.map((n) => n.id), ...to.styles.map((s) => s.id), ...to.variables.map((v) => v.id), ...to.collections.map((c) => c.id)]);
-  const skip = new Set([...old.unitNodes, ...old.styles, ...old.collections, ...old.variables].filter((id) => !fresh.has(id)));
+  const skip = new Set(old ? [...old.unitNodes, ...old.styles, ...old.collections, ...old.variables].filter((id) => !fresh.has(id)) : []);
   const newUnitNodes = new Set<NodeId>();
   for (const u of plan.units) {
     if (!doc.store.isAlive(u)) continue;
@@ -506,6 +587,7 @@ function relink(tx: Transaction, doc: Document, plan: LibrarySwapPlan, to: Libra
   const links = doc.get(doc.rootId, 'libraries') ?? [];
   if (mode === 'swap') tx.set(doc.rootId, 'libraries', [...links.filter((l) => l.fileId !== plan.fromFileId && l.fileId !== toId), { fileId: toId, name: to.name ?? '' }]);
   else if (!links.some((l) => l.fileId === toId)) tx.set(doc.rootId, 'libraries', [...links, { fileId: toId, name: to.name ?? '' }]);
+  if (!old) return changed;
   // What the old library gave and nothing uses any more (on a move — only what moved).
   const may = (id: NodeId) => !fresh.has(id) && (mode === 'swap' || plan.ids.has(id));
   const used = referencedIds(doc, skip);

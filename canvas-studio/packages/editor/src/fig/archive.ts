@@ -19,13 +19,22 @@ export interface FigArchive {
   version: number;
 }
 
-async function inflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
+async function inflateRaw(bytes: Uint8Array, limit = Infinity): Promise<Uint8Array> {
   const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  if (limit === Infinity) return new Uint8Array(await new Response(stream).arrayBuffer());
+  let size = 0;
+  const limited = stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      size += chunk.length;
+      if (size > limit) throw new FigError('ZIP contents are too large');
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Uint8Array(await new Response(limited).arrayBuffer());
 }
 
 /** Entries of a ZIP by name (stored or deflated), read through the central directory. */
-export async function unzip(bytes: Uint8Array, wanted: (name: string) => boolean = () => true): Promise<Map<string, Uint8Array>> {
+export async function unzip(bytes: Uint8Array, wanted: (name: string) => boolean = () => true, maxBytes = Infinity): Promise<Map<string, Uint8Array>> {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 22 - 65535); i--) {
@@ -39,6 +48,7 @@ export async function unzip(bytes: Uint8Array, wanted: (name: string) => boolean
   let p = dv.getUint32(eocd + 16, true);
   const names = new TextDecoder();
   const out = new Map<string, Uint8Array>();
+  let extracted = 0;
   for (let k = 0; k < count; k++) {
     if (p + 46 > bytes.length || dv.getUint32(p, true) !== 0x02014b50) throw new FigError('broken ZIP entry');
     const method = dv.getUint16(p + 10, true);
@@ -53,9 +63,11 @@ export async function unzip(bytes: Uint8Array, wanted: (name: string) => boolean
     if (dv.getUint32(local, true) !== 0x04034b50) throw new FigError('broken ZIP entry');
     const start = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
     const data = bytes.subarray(start, start + compSize);
-    if (method === 0) out.set(name, data);
-    else if (method === 8) out.set(name, await inflateRaw(data));
-    else throw new FigError(`unsupported ZIP compression ${method}`);
+    if (method !== 0 && method !== 8) throw new FigError(`unsupported ZIP compression ${method}`);
+    const value = method === 0 ? data : await inflateRaw(data, maxBytes - extracted);
+    extracted += value.length;
+    if (extracted > maxBytes) throw new FigError('ZIP contents are too large');
+    out.set(name, value);
   }
   return out;
 }

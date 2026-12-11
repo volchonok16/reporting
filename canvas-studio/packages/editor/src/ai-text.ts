@@ -5,26 +5,36 @@
 // short JSON. Each result is one undo step.
 
 import { lang, tr, type NodeId } from '#core';
+import { AiError, RESTRICTED_TOPIC_MESSAGE } from '../../core/src/ai-layout.ts';
 import { askText, checkAnswer, parseAnswer, parseTextRequest } from '../../core/src/ai-text.ts';
-import { AiMissingError, ownAi, ownAiMessage, ownTransport } from './own-ai.ts';
+import { AiMissingError, ownAiForRequest, ownAiMessage, ownTransport, type OwnAiSettings } from './own-ai.ts';
 import { isDefaultName, suggestNames } from './auto-name.ts';
 import { textLayerName, type Editor } from './editor.ts';
 import { slideIds, slideInfo } from './slides.ts';
+import { AiTransferCancelled, confirmAiTransfer } from './ui/ai-transfer.ts';
 
 /** Layers in one request — the server takes no more. */
 const ITEMS_MAX = 150;
 
 /** Asks the person's own neural network (own-ai.ts) or the server; throws an Error with words for the person. */
-async function ask<T>(body: Record<string, unknown>): Promise<T> {
-  const own = await ownAi();
+export async function askAiText<T>(body: Record<string, unknown>, signal?: AbortSignal, confirm = confirmAiTransfer): Promise<T> {
+  const own = await ownAiForRequest();
+  const detail = transferDetail(body.task);
+  if (detail && !(await confirm(own, [detail]))) throw new AiTransferCancelled();
+  return requestAiText<T>(own, body, signal);
+}
+
+async function requestAiText<T>(own: OwnAiSettings | null, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   if (own) {
     const req = parseTextRequest(body);
     if (!req) throw new Error(tr('Слишком много или нечего отправить. Выделите меньше.'));
     const { config, fetcher } = ownTransport(own);
     let text: string;
     try {
-      text = await askText(config, req, new AbortController().signal, fetcher);
+      text = await askText(config, req, signal ?? new AbortController().signal, fetcher);
     } catch (error) {
+      if (error instanceof AiError && error.status === 422 && (req.task === 'slideDraft' || req.task === 'slideEditPlan')) throw new Error(tr(error.message));
       throw new Error(ownAiMessage(error));
     }
     const answer = parseAnswer(text);
@@ -34,16 +44,30 @@ async function ask<T>(body: Record<string, unknown>): Promise<T> {
   }
   let res: Response;
   try {
-    res = await fetch('/api/ai/text', { method: 'POST', credentials: 'same-origin', headers: { 'X-CS': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  } catch {
+    res = await fetch('/api/ai/text', { method: 'POST', credentials: 'same-origin', headers: { 'X-CS': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
     throw new Error(tr('Нет связи с сервером Симметрики'));
   }
   if (res.status === 401) throw new AiMissingError(tr('Нейросеть не подключена: войдите в аккаунт или укажите свою нейросеть в Настройках.'));
   if (res.status === 404) throw new AiMissingError(tr('Нейросеть не подключена: укажите адрес и ключ своей нейросети в Настройках.'));
   const data = (await res.json().catch(() => null)) as (T & { message?: string; error?: string }) | null;
   if (res.status === 503 && data?.error === 'ai_off') throw new AiMissingError(tr('Нейросеть не подключена: укажите адрес и ключ своей нейросети в Настройках.'));
+  if (data?.error === 'restricted_topic') throw new Error(tr(RESTRICTED_TOPIC_MESSAGE));
+  if (data?.error === 'off_topic' && data.message) throw new Error(tr(data.message));
   if (!res.ok || !data) throw new Error(data?.message ?? tr('Сервер ответил ошибкой {0}', res.status));
   return data;
+}
+
+function transferDetail(task: unknown): string | null {
+  switch (task) {
+    case 'texts': return tr('Будут отправлены выбранные тексты, данные об их оформлении, названия экрана и ближайших контейнеров, а также ваше пожелание.');
+    case 'notes': return tr('Будут отправлены текст слайда, текущие заметки и названия слайдов презентации.');
+    case 'stickyTopics': return tr('Будет отправлен текст выделенных стикеров.');
+    case 'screenStates': return tr('Будут отправлены название и текст выбранного экрана.');
+    case 'testSummary': return tr('Будут отправлены формулировка задания, общие показатели и выборка результатов без имён участников.');
+    default: return null;
+  }
 }
 
 /** Visible layers under the roots, depth first, without going into instances (their layers follow the component). */
@@ -88,17 +112,31 @@ export function writableTexts(editor: Editor, roots: readonly NodeId[]): NodeId[
 }
 
 /** Texts for a layout: real headings, labels, prices instead of placeholders; `hint` — what the person wants («короче», «для кофейни»). Returns how many changed. */
-export async function writeTexts(editor: Editor, roots: readonly NodeId[], hint: string): Promise<number> {
-  const d = editor.doc;
+export async function writeTexts(editor: Editor, roots: readonly NodeId[], hint: string, confirm = confirmAiTransfer): Promise<number> {
+  const { doc: d, pageId } = editor;
   const ids = writableTexts(editor, roots);
   if (!ids.length) return 0;
   const items = ids.map((id, i) => ({ id: String(i), text: d.get(id, 'characters'), size: d.get(id, 'fontSize'), where: where(editor, id) }));
-  const { texts } = await ask<{ texts: Record<string, string> }>({ task: 'texts', hint, screen: screenOf(editor, roots), items });
-  const changes = ids.map((id, i) => [id, texts[String(i)]] as const).filter(([id, text]) => text && d.store.isAlive(id) && text !== d.get(id, 'characters'));
+  const textRuns = ids.map((id) => d.store.record(id)?.times.get('textRuns'));
+  const { texts } = await askAiText<{ texts: Record<string, string> }>({ task: 'texts', hint, screen: screenOf(editor, roots), items }, undefined, confirm);
+  if (editor.doc !== d || editor.pageId !== pageId || d.readOnly) return 0;
+  const writable = new Set(writableTexts(editor, roots.filter((id) => d.store.isAlive(id))));
+  let conflict = false;
+  const changes = ids.flatMap((id, i) => {
+    const text = texts[String(i)];
+    if (!text) return [];
+    if (!writable.has(id) || d.get(id, 'characters') !== items[i]!.text ||
+        d.store.record(id)?.times.get('textRuns') !== textRuns[i]) {
+      conflict = true;
+      return [];
+    }
+    return text === items[i]!.text ? [] : [{ id, text }];
+  });
+  if (conflict && !changes.length) throw new Error(tr('Текст изменился во время запроса. Запустите генерацию ещё раз.'));
   if (!changes.length) return 0;
   editor.commit(tr('Тексты от нейросети'), (tx) => {
-    for (const [id, text] of changes) {
-      tx.set(id, 'characters', text!);
+    for (const { id, text } of changes) {
+      tx.set(id, 'characters', text);
       tx.set(id, 'textRuns', []);
     }
   });
@@ -147,10 +185,12 @@ export function unnamedLayers(editor: Editor, roots: readonly NodeId[]): NodeId[
  * what it leaves out takes the rules' name. Many layers go in parts of ITEMS_MAX. One undo
  * step; returns how many got a name. Throws when the model cannot be reached at all.
  */
-export async function nameLayers(editor: Editor, roots: readonly NodeId[]): Promise<number> {
+export async function nameLayers(editor: Editor, roots: readonly NodeId[], confirm = confirmAiTransfer): Promise<number> {
   const d = editor.doc;
   const ids = unnamedLayers(editor, roots);
   if (!ids.length) return 0;
+  const own = await ownAiForRequest();
+  if (!(await confirm(own, [tr('Будут отправлены названия, размеры и текст слоёв, которые нужно переименовать.')]))) throw new AiTransferCancelled();
   const rules = suggestNames(d, roots);
   const names = new Map<NodeId, string>();
   for (let at = 0; at < ids.length; at += ITEMS_MAX) {
@@ -176,7 +216,7 @@ export async function nameLayers(editor: Editor, roots: readonly NodeId[]): Prom
     });
     let answer: { names: Record<string, string> };
     try {
-      answer = await ask<{ names: Record<string, string> }>({ task: 'names', lang, items });
+      answer = await requestAiText<{ names: Record<string, string> }>(own, { task: 'names', lang, items });
     } catch (error) {
       // Nothing from the model: the caller falls back to the rules; a later part failing keeps what came.
       if (!names.size && at === 0) throw error;
@@ -196,16 +236,23 @@ export async function nameLayers(editor: Editor, roots: readonly NodeId[]): Prom
   return changes.length;
 }
 
-/** Speaker notes for a slide by its texts (the present notes improved, if any). Returns the notes; saved as one step. */
-export async function writeNotes(editor: Editor, slide: NodeId, notes: string): Promise<string> {
+/** Speaker notes for a slide by its texts (the present notes improved, if any). Saved as one step. */
+export async function writeNotes(editor: Editor, slide: NodeId, notes: string, draftUnchanged: () => boolean, confirm = confirmAiTransfer): Promise<void> {
   const d = editor.doc;
+  if (d.readOnly || !d.store.isAlive(slide)) return;
+  const initialNotes = slideInfo(d, slide).notes;
+  if (initialNotes !== notes) throw new Error(tr('Заметки изменились во время запроса. Запустите генерацию ещё раз.'));
   const slideTexts: string[] = [];
   walk(editor, [slide], (id) => {
     if (d.type(id) === 'TEXT' && d.get(id, 'characters').trim()) slideTexts.push(d.get(id, 'characters').trim());
   });
   const page = d.parent(slide);
   const deck = page ? slideIds(d, page).map((id) => String(d.get(id, 'name'))).slice(0, 60) : [];
-  const answer = await ask<{ notes: string }>({ task: 'notes', hint: '', slide: slideTexts, notes, deck });
-  if (d.store.isAlive(slide)) editor.commit(tr('Заметки слайда'), (tx) => tx.set(slide, 'slide', { ...slideInfo(d, slide), notes: answer.notes }));
-  return answer.notes;
+  const answer = await askAiText<{ notes: string }>({ task: 'notes', hint: '', slide: slideTexts, notes, deck }, undefined, confirm);
+  if (editor.doc !== d || d.readOnly || !d.store.isAlive(slide)) return;
+  const info = slideInfo(d, slide);
+  if (info.notes !== initialNotes || !draftUnchanged()) {
+    throw new Error(tr('Заметки изменились во время запроса. Запустите генерацию ещё раз.'));
+  }
+  editor.commit(tr('Заметки слайда'), (tx) => tx.set(slide, 'slide', { ...info, notes: answer.notes }));
 }

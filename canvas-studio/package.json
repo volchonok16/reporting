@@ -25,6 +25,8 @@
     "typecheck": "node tools/typecheck.mjs",
     "check": "npm run typecheck && npm test",
     "server": "node --disable-warning=ExperimentalWarning apps/server/src/main.ts",
-    "server:dev": "node --disable-warning=ExperimentalWarning apps/server/src/main.ts --dev --port 8080"
+    "server:dev": "node --disable-warning=ExperimentalWarning apps/server/src/main.ts --dev --port 8080",
+    "build:macos": "node --disable-warning=ExperimentalWarning tools/build-macos.mjs --dmg",
+    "regress:macos": "node --disable-warning=ExperimentalWarning tools/regress-macos.mjs"
   }
 }

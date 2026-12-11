@@ -2386,16 +2386,71 @@ function cleanNodeText(str) {
 // Парсинг текста с отступами в дерево.
 // Одинаковый отступ — соседи; больший — дети строки выше (и для → Горизонт, и для ↓ Вертикаль).
 // Подпись под блоком: «Узел // текст» или отдельная строка «// текст» (как в BPMN).
+const TREE_ID_SUFFIX = /\s+\[@(?:id|ид)\s+([\p{L}\p{N}_-]+)\]\s*$/iu;
+const TREE_LINK_DIRECTIVE = /^@(?:link|связь)(?:\s|$)/iu;
+const TREE_LINK = /^@(?:link|связь)\s+([\p{L}\p{N}_-]+)\s*->\s*([\p{L}\p{N}_-]+)$/iu;
+
+function treeExtraLinks(root, declarations, diagnostics) {
+    const byId = new Map();
+    const outgoing = new Map();
+    const walk = (node) => {
+        outgoing.set(node, node.children.slice());
+        if (node.referenceId) {
+            if (byId.has(node.referenceId)) {
+                byId.set(node.referenceId, null);
+                diagnostics.push(diag('warning', `Повторяется ID «${node.referenceId}»`, { line: node.sourceLine, code: 'tree_duplicate_id' }));
+            } else byId.set(node.referenceId, node);
+        }
+        node.children.forEach(walk);
+    };
+    walk(root);
+    const links = [];
+    for (const { text, line } of declarations) {
+        const match = TREE_LINK.exec(text);
+        if (!match) {
+            diagnostics.push(diag('warning', 'Запишите связь как @связь предок -> потомок или @link parent -> child', { line, code: 'tree_bad_link' }));
+            continue;
+        }
+        const from = byId.get(match[1]);
+        const to = byId.get(match[2]);
+        if (!from || !to) {
+            diagnostics.push(diag('warning', 'Связь требует двух существующих уникальных ID', { line, code: 'tree_missing_id' }));
+            continue;
+        }
+        if (outgoing.get(from).includes(to)) {
+            diagnostics.push(diag('warning', 'Такая связь уже есть', { line, code: 'tree_duplicate_link' }));
+            continue;
+        }
+        const seen = new Set();
+        const pending = [to];
+        while (pending.length && !seen.has(from)) {
+            const node = pending.pop();
+            if (seen.has(node)) continue;
+            seen.add(node);
+            for (const child of outgoing.get(node)) pending.push(child);
+        }
+        if (seen.has(from)) {
+            diagnostics.push(diag('warning', 'Связь образует цикл', { line, code: 'tree_cyclic_link' }));
+            continue;
+        }
+        outgoing.get(from).push(to);
+        links.push({ from, to });
+    }
+    return links;
+}
+
 function parseTree(text, opts) {
     opts = opts || {};
     const clean = text.replace(/·/g, ' ')
                       .replace(/\t/g, '    ');
     const rawLines = clean.split('\n');
     const lines = [];
+    const declarations = [];
     rawLines.forEach((l, idx) => {
         const t = l.trim();
         if (!t || t.charAt(0) === '#') return; // # — только файл-комментарий; // обрабатываем ниже
-        lines.push({ text: l, line: idx + 1 });
+        if (TREE_LINK_DIRECTIVE.test(t)) declarations.push({ text: t, line: idx + 1 });
+        else lines.push({ text: l, line: idx + 1 });
     });
     if (!lines.length) return null;
 
@@ -2429,11 +2484,13 @@ function parseTree(text, opts) {
     }
 
     // Корень
-    const rootClean = cleanNodeText(lines[startIdx].text.trim());
+    const rootLine = lines[startIdx].text.trim();
+    const rootClean = cleanNodeText(rootLine.replace(TREE_ID_SUFFIX, ''));
     const rootLink = typeof parseMindmapNodeLink === 'function'
         ? parseMindmapNodeLink(rootClean.text)
         : { text: rootClean.text, href: null };
     const root = new MindMapNode(rootLink.text);
+    root.referenceId = TREE_ID_SUFFIX.exec(rootLine)?.[1];
     root.done = rootClean.done;
     root.href = rootLink.href || null;
     root.assignee = rootClean.assignee || null;
@@ -2467,7 +2524,7 @@ function parseTree(text, opts) {
                 hint: 'Используйте таб или 4 пробела на уровень'
             }));
         }
-        const cleaned = cleanNodeText(trimmed);
+        const cleaned = cleanNodeText(trimmed.replace(TREE_ID_SUFFIX, ''));
         const linked = typeof parseMindmapNodeLink === 'function'
             ? parseMindmapNodeLink(cleaned.text)
             : { text: cleaned.text, href: null };
@@ -2482,6 +2539,7 @@ function parseTree(text, opts) {
             continue;
         }
         const node = new MindMapNode(nodeText);
+        node.referenceId = TREE_ID_SUFFIX.exec(trimmed)?.[1];
         node.done = nodeDone;
         node.href = linked.href || null;
         node.assignee = cleaned.assignee || null;
@@ -2501,6 +2559,7 @@ function parseTree(text, opts) {
         node.level = (parent.level || 0) + 1;
         lastNode = node;
     }
+    root.extraLinks = treeExtraLinks(root, declarations, diagnostics);
     if (diagnostics.length && typeof attachDiagnostics === 'function') {
         attachDiagnostics(root, diagnostics);
     } else {
@@ -2667,6 +2726,31 @@ function treeSpacingPresetForScale(scale) {
 
 function isTreeSpacingLayout(layout) {
     return TREE_SPACING_LAYOUTS.indexOf(layout) !== -1;
+}
+
+/** Distance between columns: Gantt scale, kanban, flows, phases. 1 is today's pitch. */
+const COLUMN_SPACING_LAYOUTS = ['gantt', 'sequence', 'sankey', 'wave', 'secret', 'rollout', 'lanes', 'perspective', 'journey', 'flowchart'];
+const COLUMN_SPACING_MIN = 0.2;
+const COLUMN_SPACING_MAX = 1.6;
+const COLUMN_SPACING_PRESETS = { compact: 0.55, normal: 1, spacious: 1.35 };
+
+function clampColumnSpacingScale(scale) {
+    const n = Number(scale);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(COLUMN_SPACING_MAX, Math.max(COLUMN_SPACING_MIN, n));
+}
+
+function isColumnSpacingLayout(layout) {
+    return COLUMN_SPACING_LAYOUTS.indexOf(layout) !== -1;
+}
+
+/** The column pitch for this build. An explicit scale wins; otherwise the file's saved value. */
+function columnSpacingScale(layout, explicit) {
+    if (explicit != null && explicit !== '') return clampColumnSpacingScale(explicit);
+    const bag = (typeof window !== 'undefined' && window.diagramColumnSpacing) || null;
+    const key = layout || ((typeof window !== 'undefined' && window.currentLayout) || '');
+    if (bag && typeof bag[key] === 'number') return clampColumnSpacingScale(bag[key]);
+    return 1;
 }
 
 function getClassicLayoutGaps(scale) {
@@ -3081,13 +3165,13 @@ const demos = {
 Планирование проекта
     Цели
         [Цель №1](https://simmetrika.online/) [готово] // закрыта
-        Цель №2 @АМ !20.10
+        Цель №2 @АМ !20.10 [@ид цель]
             // приоритет спринта
             [Подцель №2.1](https://example.com/) @ИВ
             Подцель №2.2 @ЕК !пт
         Цель №3 (готово)
             Подцель №3.1 @АМ
-    Команда
+    Команда [@ид источник]
         Команда №1
             Сотрудник №1.1
             Сотрудник №1.2
@@ -3118,11 +3202,14 @@ const demos = {
             Риск №2.2
             Риск №2.3
                 Подриск №2.3.1
-        Группа рисков №3`,
+        Группа рисков №3
+
+# Пунктирная линия к существующему узлу. Английский синтаксис: [@id …], @link … -> …
+@связь источник -> цель`,
 
   classic: `# Классическая карта. @ответственный · !дедлайн · (готово)
 Запуск продукта v2
-    Исследование @АМ !15.10
+    Исследование @АМ !15.10 [@ид источник]
         Интервью с пользователями
             Сегмент B2B
                 Скрипт вопросов
@@ -3139,7 +3226,7 @@ const demos = {
             Сценарии использования
     Дизайн @ИВ !01.11
         UX-прототип
-            Карта экранов
+            Карта экранов [@ид цель]
                 Онбординг
                 Редактор схем
                 Библиотека шаблонов
@@ -3210,18 +3297,21 @@ const demos = {
         Пострелиз
             Сбор обратной связи
             Метрики первой недели
-            План hotfix`,
+            План hotfix
+
+# Пунктирная линия к существующему узлу. Английский синтаксис: [@id …], @link … -> …
+@связь источник -> цель`,
 
   horizontal: `# @ответственный · !дедлайн · (готово). Ссылка: [текст](https://…)
 Планирование проекта
     Цели
         [Цель №1](https://simmetrika.online/) [готово]
-        Цель №2 @АМ !20.10
+        Цель №2 @АМ !20.10 [@ид цель]
             [Подцель №2.1](https://example.com/) @ИВ
             Подцель №2.2 @ЕК !пт
         Цель №3 (готово)
             Подцель №3.1
-    Команда
+    Команда [@ид источник]
         Команда №1
             Сотрудник №1.1
             Сотрудник №1.2
@@ -3252,7 +3342,10 @@ const demos = {
             Риск №2.2
             Риск №2.3
                 Подриск №2.3.1
-        Группа рисков №3`,
+        Группа рисков №3
+
+# Пунктирная линия к существующему узлу. Английский синтаксис: [@id …], @link … -> …
+@связь источник -> цель`,
 
   // Вертикаль: соседи с одним отступом — столбик из родителя; больший отступ — ветка от строки выше
   horizontalVertical: `# ↓ Вертикаль: одинаковый отступ — столбик из родителя; больший — ветка от строки выше.
@@ -3270,7 +3363,7 @@ const demos = {
         UI-макеты
         Дизайн-ревью
         Спецификация для разработки
-    Разработка
+    Разработка [@ид источник]
         Backend API
         Интеграции
         Автотесты
@@ -3280,7 +3373,10 @@ const demos = {
         Staging
         Регресс
         Soft launch
-        Публичный релиз`,
+        Публичный релиз [@ид цель]
+
+# Пунктирная линия к существующему узлу. Английский синтаксис: [@id …], @link … -> …
+@связь источник -> цель`,
 
   sequence: `название: Оплата заказа в интернет-магазине
 Участник Клиент как К
@@ -4292,6 +4388,11 @@ demos.journey = `название: Онбординг в Симметрике
     function highlightTreeLine(line) {
         const trimmed = line.trimStart();
         const indent = line.slice(0, line.length - trimmed.length);
+        if (/^@(?:link|связь)(?:\s|$)/iu.test(trimmed)) {
+            return paintExact(line, [{ text: indent }, { text: trimmed, cls: 'hl-keyword' }]);
+        }
+        const id = /\s+\[@(?:id|ид)\s+[\p{L}\p{N}_-]+\]\s*$/iu.exec(trimmed);
+        if (id) return highlightTreeLine(line.slice(0, -id[0].length)) + '<span class="hl-attribute">' + esc(id[0]) + '</span>';
         // Сегменты + guides на отступе (не regex по всей строке — иначе легко съехать)
         const segs = [{ text: indent }];
         appendMetaAwareSegs(segs, trimmed, null);
@@ -5424,10 +5525,17 @@ function parseSequence(text) {
  * автоматический сдвиг вправо при необходимости, без наложений).
  */
 function layoutSequence(participants, items, options = {}) {
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('sequence', options.spacingScale)
+        : 1;
+    const widestBox = (participants || []).reduce((max, p) => {
+        const label = String((p && (p.alias || p.name)) || '');
+        return Math.max(max, Math.max(72, Math.min(168, label.length * 7.4 + 28)));
+    }, 72);
+    const gapX = Math.max(widestBox + 12, Math.round((options.gapX == null ? 200 : options.gapX) * columnScale));
     const {
         startX = 120,
         startY = 80,
-        gapX = 200,
         gapY = 44,
         activationHeight = 20,
         groupPadding = 36,
@@ -9276,6 +9384,14 @@ function layoutGantt(data, options = {}) {
         effectiveDayWidth = Math.max(minDayWidth, maxChartWidth / totalDays);
         chartWidth = totalDays * effectiveDayWidth;
     }
+    // The right-panel slider. Applied after the cap, so a long plan can be pulled in.
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('gantt', options.spacingScale)
+        : 1;
+    if (columnScale !== 1) {
+        effectiveDayWidth = Math.max(1, effectiveDayWidth * columnScale);
+        chartWidth = totalDays * effectiveDayWidth;
+    }
 
     const taskPositions = [];
     let y = topMargin + headerHeight;
@@ -9287,6 +9403,21 @@ function layoutGantt(data, options = {}) {
             ? diffCalendarDays(minDate, d)
             : Math.round((d.getTime() - minDate.getTime()) / (1000 * 60 * 60 * 24));
         return leftMargin + Math.max(0, diffStart) * effectiveDayWidth;
+    }
+
+    const nameMaxWidth = Math.max(140, leftMargin - 28);
+    const nameLineHeight = 15;
+    const nameLineCap = 8;
+    function nameLinesOf(text) {
+        const raw = String(text || '').trim();
+        if (!raw) return [''];
+        const lines = (typeof wrapTextLines === 'function')
+            ? wrapTextLines(raw, nameMaxWidth, 12)
+            : [raw];
+        if (lines.length <= nameLineCap) return lines.length ? lines : [raw];
+        const cut = lines.slice(0, nameLineCap);
+        cut[nameLineCap - 1] = String(cut[nameLineCap - 1] || '').replace(/[-\s]+$/u, '') + '…';
+        return cut;
     }
 
     sections.forEach(section => {
@@ -9302,12 +9433,15 @@ function layoutGantt(data, options = {}) {
             ? Math.max(4, xForDate(secMax) + effectiveDayWidth - rollupX)
             : 0;
 
+        const headerLines = nameLinesOf(section.name);
+        const headerRow = Math.max(sectionHeaderHeight, headerLines.length * nameLineHeight + 8);
         taskPositions.push({
             isSectionHeader: true,
             name: section.name,
+            nameLines: headerLines,
             sectionName: section.name,
             rowY: y,
-            rowHeight: sectionHeaderHeight,
+            rowHeight: headerRow,
             x: leftMargin,
             y: y,
             width: 0,
@@ -9316,10 +9450,12 @@ function layoutGantt(data, options = {}) {
             rollupX,
             rollupWidth: rollupW
         });
-        y += sectionHeaderHeight;
-        contentHeight += sectionHeaderHeight;
+        y += headerRow;
+        contentHeight += headerRow;
 
         section.tasks.forEach(task => {
+            const lines = nameLinesOf(task.name);
+            const nameBlock = Math.max(rowHeight, lines.length * nameLineHeight + 10);
             let extraHeight = 0;
             let commentLines = 0;
             if (task.comment) {
@@ -9327,9 +9463,9 @@ function layoutGantt(data, options = {}) {
                 extraHeight = commentLines * commentLineHeight + commentPadding;
             }
             if (task.assignee) {
-                extraHeight += 12;
+                extraHeight += 14;
             }
-            const currentRowHeight = rowHeight + extraHeight;
+            const currentRowHeight = nameBlock + extraHeight;
 
             let startOffset = 0;
             let duration = 1;
@@ -9376,6 +9512,8 @@ function layoutGantt(data, options = {}) {
                 height: barHeight,
                 rowY: y,
                 rowHeight: currentRowHeight,
+                nameLines: lines,
+                nameBlock,
                 sectionName: section.name,
                 duration: duration,
                 originalDuration: task.duration,
@@ -10575,7 +10713,10 @@ function layoutPerspective(data, options = {}) {
     }
 
     const cols = data.perspectives;
-    const colGap = 28;
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('perspective', options.spacingScale)
+        : 1;
+    const colGap = Math.max(8, Math.round(28 * columnScale));
     const pad = 24;
     const headerH = 48;
     const titleH = 56;
@@ -10583,7 +10724,7 @@ function layoutPerspective(data, options = {}) {
     const nodeGap = 10;
     const indentW = 14;
     const minColW = 188;
-    const colW = Math.max(minColW, options.colWidth || 200);
+    const colW = Math.max(96, Math.round(Math.max(minColW, options.colWidth || 200) * columnScale));
     const listW = 288;
 
     function flattenTree(roots) {
@@ -11643,7 +11784,7 @@ function parseFlowchart(text) {
         if (m) return ensureByLabel(m[1].trim(), 'rect', lineNo);
 
         if (/^[A-Za-zА-Яа-яЁё0-9_]+$/.test(s)) {
-            return ensureNode(s, s, 'rect', lineNo);
+            return nodes.get(s) || ensureNode(s, s, 'rect', lineNo);
         }
         return ensureByLabel(s, 'rect', lineNo);
     }
@@ -11811,7 +11952,11 @@ function layoutFlowchart(data, options) {
     const padY = 16;
     const minW = 80;
     const minH = 40;
-    const gapSib = direction === 'tb' ? 56 : 44;
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('flowchart', options.spacingScale)
+        : 1;
+    // Columns run across the page: siblings when the flow goes down, ranks when it goes right.
+    const gapSib = Math.max(16, (direction === 'tb' ? 56 : 44) * (direction === 'tb' ? columnScale : 1));
     const arrowClear = 15;
     const edgeLabelFs = 11;
     const edgeLabelMaxW = 128;
@@ -11856,9 +12001,10 @@ function layoutFlowchart(data, options) {
     const edgeWrap = edges.map((e) => wrapEdgeLabel(e.label || ''));
     const maxEdgeLabelH = edgeWrap.reduce((m, w) => Math.max(m, w.h || 0), 0);
     const hasEdgeLabels = maxEdgeLabelH > 0;
-    const gapRank = direction === 'tb'
+    const gapRankBase = direction === 'tb'
         ? (hasEdgeLabels ? Math.max(128, 72 + maxEdgeLabelH + edgeLabelPad * 2) : 80)
         : (hasEdgeLabels ? Math.max(140, 84 + maxEdgeLabelH + edgeLabelPad * 2) : 96);
+    const gapRank = direction === 'lr' ? Math.max(48, gapRankBase * columnScale) : gapRankBase;
 
     function measureLine(str) {
         if (typeof document !== 'undefined') {
@@ -13813,16 +13959,19 @@ function parseRollout(text) {
  * Компоновка роллаута: колонки-фазы, карточки, легенда ролей.
  * Цвета ролей задаёт палитра темы в svg-renderer.
  */
-function layoutRollout(data) {
+function layoutRollout(data, options) {
     if (!data || !data.phases || !data.phases.length) {
         return { phases: [], roles: [], width: 0, height: 0, title: '' };
     }
 
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('rollout', options && options.spacingScale)
+        : 1;
     const pad = 20;
     const titleH = 68;
     const axisH = 22;
-    const colW = 200;
-    const colGap = 14;
+    const colW = Math.max(96, Math.round(200 * columnScale));
+    const colGap = Math.max(6, Math.round(14 * columnScale));
     const headerH = 44;
     const cardGap = 8;
     const wrapName = (name, maxW, fs) => (typeof wrapTextLines === 'function'
@@ -13973,15 +14122,18 @@ function rolloutRoleColor(name, isDark, themeColors, rolesOrder) {
  * Дорожки (lanes): строки = роли, колонки = фазы, в ячейках — названия задач.
  * Данные из parseRollout (тот же синтаксис, что у роллаута).
  */
-function layoutLanes(data) {
+function layoutLanes(data, options) {
     if (!data || !data.phases || !data.phases.length) {
         return { phases: [], lanes: [], width: 0, height: 0, title: '' };
     }
 
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('lanes', options && options.spacingScale)
+        : 1;
     const pad = 20;
     const titleH = 56;
     const labelW = 108;
-    const colW = 168;
+    const colW = Math.max(88, Math.round(168 * columnScale));
     const colGap = 0;
     const rowGap = 0;
     const headerH = 34;
@@ -14899,7 +15051,7 @@ function parseJourney(text) {
 /**
  * Раскладка пути пользователя: колонки = этапы.
  */
-function layoutJourney(data) {
+function layoutJourney(data, options) {
     if (!data || !data.stages || !data.stages.length) {
         return { stages: [], width: 0, height: 0, title: '', rows: [] };
     }
@@ -14907,8 +15059,11 @@ function layoutJourney(data) {
     const fontFam = (typeof getUiFontFamily === 'function')
         ? getUiFontFamily()
         : 'system-ui, sans-serif';
-    const colW = 196;
-    const gap = 18;
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('journey', options && options.spacingScale)
+        : 1;
+    const colW = Math.max(96, Math.round(196 * columnScale));
+    const gap = Math.max(8, Math.round(18 * columnScale));
     const pad = 28;
     const titleH = 56; // место под заголовок + легенду настроения
     const headerH = 44;
@@ -15580,6 +15735,56 @@ function appendMindmapNodeRect(svgNS, parent, opts) {
     return rect;
 }
 
+function tagTreeEdge(element, from, to) {
+    element.setAttribute('data-tree-from', String(from.sourceLine));
+    element.setAttribute('data-tree-to', (Array.isArray(to) ? to : [to]).map(node => node.sourceLine).join(' '));
+}
+
+// A second-parent edge follows the positioned boxes without changing tree layout.
+function drawExtraTreeLinks(root, group, centered) {
+    const center = (node) => ({
+        x: centered ? node.x : node.x + node.width / 2,
+        y: centered ? diagramNodeCenteredBoxTop(node) + node.height / 2 : node.y + node.height / 2
+    });
+    const edge = (node, from, dx, dy) => {
+        const k = Math.min(node.width / 2 / Math.abs(dx), node.height / 2 / Math.abs(dy));
+        return { x: from.x + k * dx, y: from.y + k * dy };
+    };
+    for (const { from, to, originalFrom = from, originalTo = to } of root.extraLinks || []) {
+        const a = center(from);
+        const b = center(to);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const length = Math.hypot(dx, dy);
+        if (!length) continue;
+        const start = edge(from, a, dx, dy);
+        const end = edge(to, b, -dx, -dy);
+        if ((end.x - start.x) * dx + (end.y - start.y) * dy <= 0) continue;
+        const path = document.createElementNS(group.namespaceURI, 'path');
+        path.setAttribute('d', `M ${start.x} ${start.y} L ${end.x} ${end.y}`);
+        path.setAttribute('data-tree-extra-link', `${originalFrom.referenceId} -> ${originalTo.referenceId}`);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', from.color);
+        path.setAttribute('stroke-width', '2');
+        path.setAttribute('stroke-dasharray', '6 4');
+        path.setAttribute('pointer-events', 'none');
+        tagTreeEdge(path, from, to);
+        group.appendChild(path);
+        const ux = dx / length;
+        const uy = dy / length;
+        const tip = document.createElementNS(group.namespaceURI, 'path');
+        const baseX = end.x - 8 * ux;
+        const baseY = end.y - 8 * uy;
+        tip.setAttribute('d', `M ${baseX - 4 * uy} ${baseY + 4 * ux} L ${end.x} ${end.y} L ${baseX + 4 * uy} ${baseY - 4 * ux}`);
+        tip.setAttribute('fill', 'none');
+        tip.setAttribute('stroke', from.color);
+        tip.setAttribute('stroke-width', '2');
+        tip.setAttribute('pointer-events', 'none');
+        tagTreeEdge(tip, from, to);
+        group.appendChild(tip);
+    }
+}
+
 // Генерация SVG для радиальной диаграммы
 function generateRadialSVG(root, options) {
     options = options && typeof options === 'object' ? options : {};
@@ -15654,11 +15859,13 @@ function generateRadialSVG(root, options) {
                 const stroke = typeof softMixStroke === 'function' ? softMixStroke(child.color) : child.color;
                 line.setAttribute("stroke", stroke);
             }
+            tagTreeEdge(line, node, child);
             linesGroup.appendChild(line);
             drawLines(child);
         }
     }
     drawLines(root);
+    drawExtraTreeLinks(root, linesGroup, true);
 
     function drawNodes(node){
         const left = node.x - node.width / 2;
@@ -15673,6 +15880,8 @@ function generateRadialSVG(root, options) {
         const g = document.createElementNS(svgNS, 'g');
         g.setAttribute('class', 'mm-node');
         g.setAttribute('data-node-id', String(nodeId));
+        g.setAttribute('data-tree-node', String(node.sourceLine));
+        if (node.collapsed) g.setAttribute('data-tree-collapsed', 'true');
         nodesGroup.appendChild(g);
 
         const rect = appendMindmapNodeRect(svgNS, g, {
@@ -15771,7 +15980,7 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
             : (n.y + (n.layoutHeight || n.height));
     }
 
-    function addEdgeLine(x1, y1, x2, y2, color, strokeW) {
+    function addEdgeLine(x1, y1, x2, y2, color, strokeW, from, to) {
         const soft = typeof isSoftDiagramStyle === 'function' && isSoftDiagramStyle();
         const el = document.createElementNS(svgNS, "line");
         el.setAttribute("x1", x1); el.setAttribute("y1", y1);
@@ -15781,6 +15990,7 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
         el.setAttribute("stroke-linecap", "round");
         el.setAttribute("opacity", soft ? "0.42" : "0.88");
         el.setAttribute("pointer-events", "none");
+        tagTreeEdge(el, from, to);
         linesGroup.appendChild(el);
     }
 
@@ -15809,30 +16019,30 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
                 const busX = Math.min(parentCx, ...kids.map((c) => c.x)) - 18;
                 const firstMid = kids[0].y + kids[0].height / 2;
                 const lastMid = kids[kids.length - 1].y + kids[kids.length - 1].height / 2;
-                addEdgeLine(parentCx, y1, busX, y1 + 8, busColor, strokeW);
-                addEdgeLine(busX, y1 + 8, busX, lastMid, busColor, strokeW);
+                addEdgeLine(parentCx, y1, busX, y1 + 8, busColor, strokeW, node, kids);
+                addEdgeLine(busX, y1 + 8, busX, lastMid, busColor, strokeW, node, kids);
                 for (const child of kids) {
                     const cy = child.y + child.height / 2;
-                    addEdgeLine(busX, cy, child.x, cy, child.color || busColor, strokeW);
+                    addEdgeLine(busX, cy, child.x, cy, child.color || busColor, strokeW, node, child);
                     drawLines(child);
                 }
                 // если первый ребёнок выше стыка — дотянуть шину вверх
                 if (firstMid < y1 + 8) {
-                    addEdgeLine(busX, firstMid, busX, y1 + 8, busColor, strokeW);
+                    addEdgeLine(busX, firstMid, busX, y1 + 8, busColor, strokeW, node, kids);
                 }
             } else {
                 // Фазы под корнем — горизонтальная шина
                 const childXs = kids.map((c) => c.x + c.width / 2);
                 const busY = (y1 + Math.min(...kids.map((c) => c.y))) / 2;
-                addEdgeLine(parentCx, y1, parentCx, busY, busColor, strokeW);
+                addEdgeLine(parentCx, y1, parentCx, busY, busColor, strokeW, node, kids);
                 if (kids.length > 1) {
-                    addEdgeLine(Math.min(...childXs), busY, Math.max(...childXs), busY, busColor, strokeW);
+                    addEdgeLine(Math.min(...childXs), busY, Math.max(...childXs), busY, busColor, strokeW, node, kids);
                 } else if (Math.abs(childXs[0] - parentCx) > 0.5) {
-                    addEdgeLine(parentCx, busY, childXs[0], busY, busColor, strokeW);
+                    addEdgeLine(parentCx, busY, childXs[0], busY, busColor, strokeW, node, kids);
                 }
                 for (const child of kids) {
                     const x2 = child.x + child.width / 2;
-                    addEdgeLine(x2, busY, x2, child.y, child.color || busColor, strokeW);
+                    addEdgeLine(x2, busY, x2, child.y, child.color || busColor, strokeW, node, child);
                     drawLines(child);
                 }
             }
@@ -15842,21 +16052,22 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
             const childYs = kids.map((c) => c.y + c.height / 2);
             const busX = (x1 + Math.min(...kids.map((c) => c.x))) / 2;
 
-            addEdgeLine(x1, y1, busX, y1, busColor, strokeW);
+            addEdgeLine(x1, y1, busX, y1, busColor, strokeW, node, kids);
             if (kids.length > 1) {
-                addEdgeLine(busX, Math.min(...childYs), busX, Math.max(...childYs), busColor, strokeW);
+                addEdgeLine(busX, Math.min(...childYs), busX, Math.max(...childYs), busColor, strokeW, node, kids);
             } else if (Math.abs(childYs[0] - y1) > 0.5) {
-                addEdgeLine(busX, y1, busX, childYs[0], busColor, strokeW);
+                addEdgeLine(busX, y1, busX, childYs[0], busColor, strokeW, node, kids);
             }
 
             for (const child of kids) {
                 const y2 = child.y + child.height / 2;
-                addEdgeLine(busX, y2, child.x, y2, child.color || busColor, strokeW);
+                addEdgeLine(busX, y2, child.x, y2, child.color || busColor, strokeW, node, child);
                 drawLines(child);
             }
         }
     }
     drawLines(root);
+    drawExtraTreeLinks(root, linesGroup, false);
 
     function drawNodes(node) {
         const done = !!node.done;
@@ -15866,6 +16077,8 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
         const g = document.createElementNS(svgNS, 'g');
         g.setAttribute('class', 'mm-node');
         g.setAttribute('data-node-id', String(nodeId));
+        g.setAttribute('data-tree-node', String(node.sourceLine));
+        if (node.collapsed) g.setAttribute('data-tree-collapsed', 'true');
         nodesGroup.appendChild(g);
 
         const rect = appendMindmapNodeRect(svgNS, g, {
@@ -16088,6 +16301,7 @@ function generateClassicSVG(root, options) {
             path.setAttribute('stroke-linecap', 'round');
             path.setAttribute('opacity', '0.9');
             path.setAttribute('pointer-events', 'none');
+            tagTreeEdge(path, node, child);
             linesGroup.appendChild(path);
 
             if (child.level === 1) {
@@ -16098,6 +16312,7 @@ function generateClassicSVG(root, options) {
                 dot.setAttribute('fill', child.color);
                 dot.setAttribute('opacity', '0.95');
                 dot.setAttribute('pointer-events', 'none');
+                tagTreeEdge(dot, node, child);
                 linesGroup.appendChild(dot);
             }
 
@@ -16105,6 +16320,7 @@ function generateClassicSVG(root, options) {
         }
     }
     drawLines(root);
+    drawExtraTreeLinks(root, linesGroup, true);
 
     function drawNodes(node) {
         const left = node.x - node.width / 2;
@@ -16118,6 +16334,8 @@ function generateClassicSVG(root, options) {
         const g = document.createElementNS(svgNS, 'g');
         g.setAttribute('class', 'mm-node');
         g.setAttribute('data-node-id', String(nodeId));
+        g.setAttribute('data-tree-node', String(node.sourceLine));
+        if (node.collapsed) g.setAttribute('data-tree-collapsed', 'true');
         nodesGroup.appendChild(g);
 
         const rect = appendClassicPill(svgNS, g, {
@@ -18615,6 +18833,27 @@ function generateGanttSVG(layoutData, themeColors) {
     const rowFill = isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.028)';
     const drawBarRadius = Math.min(safeBarRadius, 4);
 
+    const nameLineHeight = 15;
+    function wrappedLabel(parent, lines, x, top, opts) {
+        const text = document.createElementNS(svgNS, 'text');
+        text.setAttribute('x', String(x));
+        text.setAttribute('fill', opts.fill);
+        text.setAttribute('text-anchor', 'end');
+        text.setAttribute('font-size', opts.fontSize);
+        text.setAttribute('font-weight', opts.fontWeight);
+        if (opts.label) text.setAttribute('data-label', opts.label);
+        lines.forEach((line, i) => {
+            const span = document.createElementNS(svgNS, 'tspan');
+            span.setAttribute('x', String(x));
+            span.setAttribute('y', String(top + i * nameLineHeight));
+            span.textContent = line;
+            text.appendChild(span);
+        });
+        if (opts.sourceLine && typeof setDiagramSourceLine === 'function') setDiagramSourceLine(text, opts.sourceLine);
+        parent.appendChild(text);
+        return text;
+    }
+
     const sectionColors = {};
     sections.forEach((section, index) => {
         sectionColors[section.name] = theme.length > 0 ? theme[index % theme.length] : primaryColor;
@@ -18699,15 +18938,11 @@ function generateGanttSVG(layoutData, themeColors) {
             rule.setAttribute("opacity", "0.28");
             rowsGroup.appendChild(rule);
 
-            const hdrText = document.createElementNS(svgNS, "text");
-            hdrText.setAttribute("x", safeLeftMargin - 12);
-            hdrText.setAttribute("y", task.rowY + hdrH / 2 + 4);
-            hdrText.setAttribute("fill", textColor);
-            hdrText.setAttribute("text-anchor", "end");
-            hdrText.setAttribute("font-size", "12px");
-            hdrText.setAttribute("font-weight", "700");
-            hdrText.textContent = task.name;
-            rowsGroup.appendChild(hdrText);
+            const headerLines = (task.nameLines && task.nameLines.length) ? task.nameLines : [task.name];
+            const headerTop = task.rowY + (hdrH - headerLines.length * nameLineHeight) / 2 + 12;
+            wrappedLabel(rowsGroup, headerLines, safeLeftMargin - 12, headerTop, {
+                fill: textColor, fontSize: '12px', fontWeight: '700'
+            });
             return;
         }
         // Дорожки задач без заливки — хватает цвета названия и полосы.
@@ -18725,29 +18960,24 @@ function generateGanttSVG(layoutData, themeColors) {
         }
 
         const color = sectionColors[task.sectionName] || primaryColor;
-        const taskRowHeight = task.rowHeight || safeRowHeight;
-        const barY = task.rowY + (taskRowHeight - safeBarHeight) / 2;
+        const nameBlock = task.nameBlock || task.rowHeight || safeRowHeight;
+        const barY = task.rowY + (nameBlock - safeBarHeight) / 2;
 
-        // Название задачи — цвет раздела (как полоса)
-        const nameText = document.createElementNS(svgNS, "text");
-        nameText.setAttribute("x", safeLeftMargin - 10);
-        nameText.setAttribute("y", task.rowY + taskRowHeight / 2 + (task.assignee ? -2 : 4));
-        // The section's colour, darkened until it reads on the panel (pastel names were faint).
-        nameText.setAttribute("fill", readableTextColor(color, bgColor));
-        nameText.setAttribute("text-anchor", "end");
-        nameText.setAttribute("font-size", "12px");
-        nameText.setAttribute("font-weight", "600");
-        nameText.textContent = task.name;
-        nameText.setAttribute('data-label', task.name);
-        if (typeof setDiagramSourceLine === 'function') {
-            setDiagramSourceLine(nameText, task.sourceLine || task.line);
-        }
-        taskGroup.appendChild(nameText);
+        // Название задачи — цвет раздела (как полоса), длинное переносится в колонке
+        const taskLines = (task.nameLines && task.nameLines.length) ? task.nameLines : [task.name];
+        const nameTop = task.rowY + (nameBlock - taskLines.length * nameLineHeight) / 2 + 12;
+        wrappedLabel(taskGroup, taskLines, safeLeftMargin - 10, nameTop, {
+            fill: readableTextColor(color, bgColor),
+            fontSize: '12px',
+            fontWeight: '600',
+            label: task.name,
+            sourceLine: task.sourceLine || task.line
+        });
 
         if (task.assignee) {
             const who = document.createElementNS(svgNS, "text");
             who.setAttribute("x", safeLeftMargin - 10);
-            who.setAttribute("y", task.rowY + taskRowHeight / 2 + 12);
+            who.setAttribute("y", task.rowY + nameBlock + 11);
             who.setAttribute("fill", readableTextColor(color, bgColor));
             who.setAttribute("text-anchor", "end");
             who.setAttribute("font-size", "10px");
@@ -18759,7 +18989,7 @@ function generateGanttSVG(layoutData, themeColors) {
         if (task.isMilestone) {
             // Веха — короткая вертикальная риска (не ромб)
             const cx = task.x;
-            const cy = task.rowY + taskRowHeight / 2;
+            const cy = task.rowY + nameBlock / 2;
             const tick = document.createElementNS(svgNS, "rect");
             tick.setAttribute("x", cx - 2);
             tick.setAttribute("y", cy - 9);
@@ -18829,14 +19059,14 @@ function generateGanttSVG(layoutData, themeColors) {
                 const durText = document.createElementNS(svgNS, "text");
                 if (barW >= 36) {
                     durText.setAttribute("x", task.x + barW / 2);
-                    durText.setAttribute("y", task.rowY + taskRowHeight / 2);
+                    durText.setAttribute("y", task.rowY + nameBlock / 2);
                     durText.setAttribute("dominant-baseline", "central");
                     durText.setAttribute("text-anchor", "middle");
                     durText.setAttribute("fill", getContrastColor(color));
                     durText.setAttribute("font-weight", "bold");
                 } else {
                     durText.setAttribute("x", task.x + barW + 4);
-                    durText.setAttribute("y", task.rowY + taskRowHeight / 2);
+                    durText.setAttribute("y", task.rowY + nameBlock / 2);
                     durText.setAttribute("dominant-baseline", "central");
                     durText.setAttribute("fill", readableTextColor(color, bgColor));
                 }
@@ -23264,6 +23494,15 @@ function updateHelpContent(mode) {
                 <p>${dirHint} Кнопка «Пример» подставляет текст под выбранный режим${isHier ? ' и направление' : ''}.</p>
                 ${isHier ? '<p>Направление также задаётся в тексте: <code>направление: вертикаль</code> или <code>направление: горизонт</code> (синонимы: <code>tb</code> / <code>lr</code>). Переключатель →/↓ — в полоске действий и в «Оформление».</p>' : ''}
             `)}
+            ${section('Дополнительные связи', `
+                <p>Добавьте уникальный ID в конце строки каждого связанного узла. Напишите дополнительную связь отдельной строкой. Пунктирная стрелка ведёт к существующему потомку. Его положение задаёт основной родитель по отступу.</p>
+                <p>Обе формы работают в одном файле: <code>[@ид ...]</code> и <code>@связь ... -> ...</code> или <code>[@id ...]</code> и <code>@link ... -> ...</code>.</p>
+                <pre>${highlightSyntax('Проект\n    Дизайн [@ид дизайн]\n        Релиз [@ид релиз]\n    Разработка [@ид разработка]\n@связь разработка -> релиз', mode)}</pre>
+                <pre>${highlightSyntax('Project\n    Design [@id design]\n        Release [@id release]\n    Development [@id dev]\n@link dev -> release', mode)}</pre>
+                <p>В «Экспорт» → Excel (.xlsx) лист «Узлы» — строка на блок: ID, название, основной родитель, уровень, примечание и путь, где каждое звено в своём столбце «Звено 1», «Звено 2» и дальше. Лист «Связи» — строка на основную или дополнительную линию. Лист «Как заполнить» описывает сам файл.</p>
+                <p>Двойной щелчок по узлу сворачивает или раскрывает его ветвь. Внешние связи скрытых узлов временно ведут к заголовку ветви.</p>
+                <p>«Скачать образец» в разделе «Импорт» сохраняет одну плоскую таблицу под текущий тип схемы, не только для карт. «Импортировать Excel» открывает её отдельной схемой. Файл с листами «Узлы» и «Связи» по-прежнему открывается как карта.</p>
+            `)}
             ${section('Статус выполнения', `
                 <p>Маркеры «готово»: <code>(готово)</code>, <code>[x]</code>, <code>✓</code> — узел приглушается, зелёная обводка и галочка. Синонимы: <code>выполнено</code>, <code>сделано</code> (латинские <code>done</code>/<code>ok</code> тоже принимаются):</p>
                 <pre>${highlightSyntax('Задача 1 (готово)\nЗадача 2 [x]\nЗадача 3 ✓', mode)}</pre>
@@ -23333,6 +23572,31 @@ var simRenderDiagram = (function () {
     var currentTheme = 'soft';
     var hierarchyDirection = 'lr';
     var rawText = '';
+    var collapsedLines = [];
+    function foldBranches(root) {
+        if (!collapsedLines.length) return;
+        const collapsed = new Set(collapsedLines);
+        const visible = new Map();
+        const visit = (node, owner) => {
+            visible.set(node, owner || node);
+            const folded = !owner && node.children.length && collapsed.has(node.sourceLine);
+            for (const child of node.children) visit(child, owner || (folded ? node : null));
+            if (folded) {
+                node.children = [];
+                node.collapsed = true;
+            }
+        };
+        visit(root, null);
+        const routes = new Set();
+        root.extraLinks = (root.extraLinks || []).flatMap(({ from, to }) => {
+            const a = visible.get(from);
+            const b = visible.get(to);
+            const key = a.sourceLine + ':' + b.sourceLine;
+            if (a === b || routes.has(key)) return [];
+            routes.add(key);
+            return [{ from: a, to: b, originalFrom: from, originalTo: to }];
+        });
+    }
     var result = null;
     var DIAGRAM_LAYOUT_LABELS = window.DIAGRAM_LAYOUT_LABELS || {};
     function getRawText() { return rawText; }
@@ -23389,6 +23653,10 @@ function softSequenceColor(hex) {
     b = Math.round(b * (1 - t) + nb * t);
     return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
 }
+function columnScale() {
+    return typeof columnSpacingScale === 'function' ? columnSpacingScale(currentLayout) : 1;
+}
+
 function generateMindmap(keepView = false) {
     const raw = getRawText();
     const label = DIAGRAM_LAYOUT_LABELS[currentLayout] || 'Диаграмма';
@@ -23416,7 +23684,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, waveData && waveData.diagnostics);
                 return;
             }
-            const layout = layoutWave(waveData);
+            const layout = layoutWave(waveData, { layerGap: Math.max(48, Math.round(220 * columnScale())) });
             const { svg, width, height } = generateWaveSVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(waveData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -23441,7 +23709,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, sankeyData && sankeyData.diagnostics);
                 return;
             }
-            const layout = layoutSankey(sankeyData);
+            const layout = layoutSankey(sankeyData, { layerGap: Math.max(64, Math.round(200 * columnScale())) });
             const { svg, width, height } = generateSankeySVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(sankeyData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -23491,7 +23759,11 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, kanbanData && kanbanData.diagnostics);
                 return;
             }
-            const layout = layoutSecret(kanbanData);
+            const scale = columnScale();
+            const layout = layoutSecret(kanbanData, {
+                columnWidth: Math.max(120, Math.round(220 * scale)),
+                columnGap: Math.max(8, Math.round(30 * scale))
+            });
             const { svg, width, height } = generateSecretSVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(kanbanData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -23548,7 +23820,7 @@ function generateMindmap(keepView = false) {
             });
             const layoutData = layoutSequence(seqData.participants, seqData.items, {
                 startX: 100, startY: seqData.title ? 100 : 80, gapX: 180, gapY: 40,
-                title: seqData.title || ''
+                title: seqData.title || '', spacingScale: columnScale()
             });
             const { svg, width, height } = generateSequenceSVG(layoutData, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(seqData, layoutData);
@@ -23574,7 +23846,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, ganttData && ganttData.diagnostics);
                 return;
             }
-            const layout = layoutGantt(ganttData);
+            const layout = layoutGantt(ganttData, { spacingScale: columnScale() });
             const { svg, width, height } = generateGanttSVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(ganttData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -23675,7 +23947,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, perspData && perspData.diagnostics);
                 return;
             }
-            const layout = layoutPerspective(perspData);
+            const layout = layoutPerspective(perspData, { spacingScale: columnScale() });
             const { svg, width, height } = generatePerspectiveSVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(perspData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -23775,7 +24047,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, fcData && fcData.diagnostics);
                 return;
             }
-            let layout = layoutFlowchart(fcData);
+            let layout = layoutFlowchart(fcData, { spacingScale: columnScale() });
             if (typeof applyFlowchartManualOffsets === 'function'
                 && typeof getLayoutOverrides === 'function') {
                 layout = applyFlowchartManualOffsets(layout, getLayoutOverrides());
@@ -23840,13 +24112,13 @@ function generateMindmap(keepView = false) {
             }
             let svg; let width; let height; let layout;
             if (currentLayout === 'lanes') {
-                layout = layoutLanes(roData);
+                layout = layoutLanes(roData, { spacingScale: columnScale() });
                 ({ svg, width, height } = generateLanesSVG(layout, themes[currentTheme]));
             } else if (currentLayout === 'ribbon') {
                 layout = layoutRibbon(roData);
                 ({ svg, width, height } = generateRibbonSVG(layout, themes[currentTheme]));
             } else {
-                layout = layoutRollout(roData);
+                layout = layoutRollout(roData, { spacingScale: columnScale() });
                 ({ svg, width, height } = generateRolloutSVG(layout, themes[currentTheme]));
             }
             const diagnostics = mergeDiagnostics(roData, layout);
@@ -23872,7 +24144,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, jData && jData.diagnostics);
                 return;
             }
-            const layout = layoutJourney(jData);
+            const layout = layoutJourney(jData, { spacingScale: columnScale() });
             const { svg, width, height } = generateJourneySVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(jData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -23912,6 +24184,7 @@ function generateMindmap(keepView = false) {
             finishDiagramMount(mounted, keepView, []);
             return;
         }
+        foldBranches(root);
         assignColors(root, currentTheme);
         const spacingScale = typeof getTreeSpacingScale === 'function'
             ? getTreeSpacingScale(currentLayout)
@@ -23947,6 +24220,7 @@ function generateMindmap(keepView = false) {
 
     return function render(opts) {
         rawText = String(opts.text || '');
+        collapsedLines = opts.collapsedLines || [];
         currentLayout = opts.layout || 'radial';
         currentTheme = opts.theme || 'soft';
         hierarchyDirection = opts.direction === 'tb' ? 'tb' : 'lr';
@@ -24288,6 +24562,7 @@ function prepareExportSvg(svgElement, opts) {
         var prevFont = root.style.getPropertyValue('--diagram-font');
         body.classList.toggle('dark', !!opts.dark);
         root.style.setProperty('--diagram-font', fontStack(opts.font));
+        window.diagramColumnSpacing = opts.spacing || {};
         if (opts.spacing) window.treeSpacingScales = normalizeTreeSpacingScales(opts.spacing);
         // Read as globals by parts of the engine (the soft palette, spacing, manual layout).
         window.currentTheme = opts.theme;
@@ -24339,6 +24614,8 @@ function prepareExportSvg(svgElement, opts) {
         highlight: function (text, layout) {
             return highlightSyntax(String(text || ''), layout === 'horizontal' || layout === 'classic' ? 'radial' : layout);
         },
+        /** The same parsed tree used by the map layouts. */
+        parseMap: function (text) { return parseTree(text); },
         /** The example text of a layout. */
         example: function (layout, direction) {
             if (layout === 'horizontal') return direction === 'tb' ? (demos.horizontalVertical || demos.horizontal) : demos.horizontal;
@@ -24378,10 +24655,18 @@ function prepareExportSvg(svgElement, opts) {
         spacing: {
             layouts: TREE_SPACING_LAYOUTS.slice(),
             presets: TREE_SPACING_PRESETS,
-            min: function (layout) { return layout === 'radial' ? RADIAL_SPACING_MIN : TREE_SPACING_MIN; },
+            columns: COLUMN_SPACING_LAYOUTS.slice(),
+            columnPresets: COLUMN_SPACING_PRESETS,
+            columnMax: COLUMN_SPACING_MAX,
+            min: function (layout) {
+                if (isColumnSpacingLayout(layout)) return COLUMN_SPACING_MIN;
+                return layout === 'radial' ? RADIAL_SPACING_MIN : TREE_SPACING_MIN;
+            },
             max: TREE_SPACING_MAX,
             defaults: function () { return createDefaultTreeSpacingScales(); },
-            clamp: function (v) { return clampTreeSpacingScale(v); }
+            clamp: function (v, layout) {
+                return isColumnSpacingLayout(layout) ? clampColumnSpacingScale(v) : clampTreeSpacingScale(v);
+            }
         },
         manual: {
             supports: function (layout) { return typeof supportsManualLayout === 'function' ? !!supportsManualLayout(layout) : false; },

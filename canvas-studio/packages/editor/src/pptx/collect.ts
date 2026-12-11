@@ -480,6 +480,7 @@ function textElement(id: NodeId, st: State, ctx: Ctx): TextEl | null {
     paraSpacing: doc.get(id, 'paragraphSpacing'),
     paras,
     shadow: shadowOf(doc, id),
+    placeholder: doc.get(id, 'pptxPlaceholder') ?? undefined,
   };
 }
 
@@ -737,7 +738,7 @@ async function rasterElement(id: NodeId, st: State, ctx: Ctx, preferSvg: boolean
 
 async function walk(id: NodeId, st: State, ctx: Ctx): Promise<El[]> {
   const doc = ctx.doc;
-  if (!doc.get(id, 'visible')) return [];
+  if (!doc.get(id, 'visible') || doc.type(id) === 'SLICE') return [];
   const t = doc.type(id);
   // A warped layer (mockups): its stretched picture.
   if (doc.get(id, 'warp')) return rasterElement(id, st, ctx, false);
@@ -810,7 +811,8 @@ async function buildSlide(root: NodeId, ctx: Ctx): Promise<Slide> {
   const bb = ctx.env.bounds(root);
   ctx.ox = bb.x;
   ctx.oy = bb.y;
-  const slide: Slide = { name: doc.get(root, 'name'), w: bb.width, h: bb.height, bg: null, els: [] };
+  const info = doc.get(root, 'slide');
+  const slide: Slide = { name: doc.get(root, 'name'), w: bb.width, h: bb.height, bg: null, els: [], notes: info?.notes, hidden: info?.skip };
   const rotated = Math.abs(doc.get(root, 'rotation')) > 0.01;
 
   if (ctx.opts.mode === 'image' || rotated) {
@@ -848,8 +850,16 @@ async function buildSlide(root: NodeId, ctx: Ctx): Promise<Slide> {
       slide.els.push(...own.below);
     } else slide.bg = 'FFFFFF';
   }
+  slide.layout = info?.pptxLayout;
   const inner: State = { opacity: 1, clip: st.clip };
-  for (const c of doc.children(root)) slide.els.push(...(await walk(c, inner, ctx)));
+  for (const c of doc.children(root)) {
+    const prefix = slide.els.length === (slide.templateArtworkCount ?? 0);
+    const artwork = prefix && !!slide.layout && doc.get(c, 'pptxTemplateArtwork');
+    const master = artwork && slide.els.length === 0 && doc.get(c, 'pptxMasterArtwork');
+    slide.els.push(...(await walk(c, inner, ctx)));
+    if (master) slide.masterArtworkCount = slide.els.length;
+    if (artwork) slide.templateArtworkCount = slide.els.length;
+  }
   return slide;
 }
 

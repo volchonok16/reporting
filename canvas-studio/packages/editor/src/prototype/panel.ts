@@ -8,7 +8,7 @@ import { tr } from '#core';
 import { isFrameLike, type Easing, type NodeId, type OverlayPosition, type OverlaySettings, type PrototypeAction, type Reaction, type Transition, type TransitionDirection, type TransitionType, type TriggerType, type VideoOp } from '#core';
 import type { Editor } from '../editor.ts';
 import { openColorPicker } from '../ui/color-picker.ts';
-import { h, icon } from '../ui/dom.ts';
+import { h, icon, panelAction } from '../ui/dom.ts';
 
 /** A colour swatch opening our picker (not the browser's system colour window). */
 function swatchButton(label: string, value: { r: number; g: number; b: number }, onChange: (c: { r: number; g: number; b: number; a: number }) => void): HTMLButtonElement {
@@ -33,9 +33,7 @@ import type { OverflowDirection, ScrollBehavior } from '#core';
 import { BEZIER_PRESETS, clampDuration, DIRECTIONAL, resolveTiming, SPRING_PRESETS, TRANSITION_LABELS } from './easing.ts';
 import { allVariables, resolveVariable } from '#components';
 import type { Document, PrototypeDevice, VariableLiteral, VariableType } from '#core';
-import { DEVICE_LABELS } from './devices.ts';
-import { A11Y_ROLES, a11yItems, flatItems, spoken } from './a11y.ts';
-import type { A11yRole } from '#core';
+import { DEVICE_LABELS, drawDevice, drawDeviceOverlay, screenRadius } from './devices.ts';
 import { formatValue, tryEvaluate } from '#components';
 import { readVariable, toDisplay, toStored } from './vars.ts';
 import { ACTION_LABELS, DEFAULT_TRANSITION, MAX_CONDITION_DEPTH, flows, isScreen, screenOf, screens, TRIGGER_LABELS, variantChoices, VIDEO_OPS } from './model.ts';
@@ -45,7 +43,7 @@ export interface PrototypePanelHost {
   section(title: string, ...actions: HTMLElement[]): HTMLElement;
   /** Opens the viewer at a screen. */
   present(start: NodeId | null, newTab?: boolean): void;
-  /** «Тестирование на людях…» (tasks, a link for respondents, results). */
+  /** «Юзабилити-тесты…» (tasks, a link for respondents, results). */
   userTests?(): void;
 }
 
@@ -59,7 +57,7 @@ export function prototypeSignature(editor: Editor): string {
   const ids = editor.topLevelSelection();
   const page = editor.pageId;
   const screenNames = screens(d, page).map((s) => `${s}=${d.get(s, 'name')}`).join(',');
-  return ['proto', page, ids.join(','), ids.map((id) => JSON.stringify(d.get(id, 'reactions')) + d.get(id, 'a11yRole') + d.get(id, 'a11yLabel')).join('|'), JSON.stringify(d.get(page, 'flowStartingPoints')), screenNames, JSON.stringify(d.get(page, 'prototypeBackground')), d.get(page, 'prototypeDevice'), allVariables(d).map((v) => `${v}=${d.get(v, 'name')}`).join(',')].join(':');
+  return ['proto', page, ids.join(','), ids.map((id) => JSON.stringify(d.get(id, 'reactions'))).join('|'), JSON.stringify(d.get(page, 'flowStartingPoints')), screenNames, JSON.stringify(d.get(page, 'prototypeBackground')), d.get(page, 'prototypeDevice'), allVariables(d).map((v) => `${v}=${d.get(v, 'name')}`).join(',')].join(':');
 }
 
 export function buildPrototypePanel(host: PrototypePanelHost): void {
@@ -79,31 +77,6 @@ export function buildPrototypePanel(host: PrototypePanelHost): void {
   buildScrolling(host, id);
   if (editor.prototype.canInteract(id)) buildReactions(host, id);
   else host.section(tr('Взаимодействия')).append(h('p', { class: 'hint' }, tr('У секции нет взаимодействий')));
-  if (!isScreen(editor.doc, id) && editor.doc.type(id) !== 'SECTION') buildReader(host, id);
-}
-
-// ---------- screen reader (step 8) ----------
-
-/** How a screen reader takes the layer in the viewer: its role, what is said, and a line of how it will sound. */
-function buildReader(host: PrototypePanelHost, id: NodeId): void {
-  const { editor } = host;
-  const d = editor.doc;
-  const body = host.section(tr('Экранный диктор'));
-  const role = select(tr('Роль для экранного диктора'), A11Y_ROLES, d.get(id, 'a11yRole'), (v) => editor.commit(tr('Роль для диктора'), (tx) => tx.set(id, 'a11yRole', v as A11yRole)));
-  body.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Роль')), role));
-  if (d.get(id, 'a11yRole') !== 'DECORATIVE') {
-    const label = h('input', { class: 'proto-input', type: 'text', value: d.get(id, 'a11yLabel'), placeholder: tr('Описание'), 'aria-label': tr('Описание для экранного диктора'), spellcheck: true, maxLength: 500 });
-    label.addEventListener('keydown', (e) => e.stopPropagation());
-    label.addEventListener('change', () => {
-      const v = label.value.trim();
-      if (v !== d.get(id, 'a11yLabel')) editor.commit(tr('Описание для диктора'), (tx) => tx.set(id, 'a11yLabel', v));
-    });
-    body.append(label);
-  }
-  const items = flatItems(a11yItems(d, id, (n) => editor.scene.bounds(n), false));
-  const first = items[0];
-  // One quiet line: how it sounds, or that a picture has no description. Nothing when the reader skips it.
-  if (first) body.append(h('p', { class: 'hint small' }, first.unlabeled ? tr('Нет описания картинки') : `${tr('Прочтёт')}: «${spoken(first)}»`));
 }
 
 // ---------- page: flows and viewer settings ----------
@@ -113,12 +86,12 @@ function buildPage(host: PrototypePanelHost): void {
   const d = editor.doc;
   const page = editor.pageId;
   const list = flows(d, page);
-  const body = host.section(tr('Потоки'));
+  const body = host.section(tr('Сценарии просмотра'));
   if (list.length === 0) {
-    body.append(h('p', { class: 'hint' }, tr('Потоков пока нет')));
+    body.append(h('p', { class: 'hint' }, tr('Выберите фрейм и отметьте его как начальный экран сценария.')));
   }
   for (const flow of list) {
-    const play = h('button', { class: 'icon-button', type: 'button', title: tr('Открыть просмотр с этого потока'), 'aria-label': tr('Просмотр: {0}', flow.name) }, icon('play', 14));
+    const play = h('button', { class: 'icon-button', type: 'button', title: tr('Запустить этот сценарий'), 'aria-label': tr('Просмотр: {0}', flow.name) }, icon('play', 14));
     play.addEventListener('click', () => host.present(flow.nodeId));
     const go = h('button', { class: 'text-button flow-screen', type: 'button', title: tr('Показать экран на холсте') }, d.get(flow.nodeId, 'name'));
     go.addEventListener('click', () => {
@@ -130,19 +103,44 @@ function buildPage(host: PrototypePanelHost): void {
   const view = host.section(tr('Просмотр'));
   const bg = d.get(page, 'prototypeBackground');
   const color = swatchButton(tr('Фон вокруг экрана'), bg ?? { r: 0.118, g: 0.118, b: 0.118 }, (c) => editor.commit(tr('Фон просмотра'), (tx) => tx.set(page, 'prototypeBackground', { ...c, a: 1 })));
-  view.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Фон')), color));
-  const device = select(tr('Устройство'), (Object.keys(DEVICE_LABELS) as PrototypeDevice[]).map((k) => [k, DEVICE_LABELS[k]]), d.get(page, 'prototypeDevice'), (v) => editor.commit(tr('Устройство просмотра'), (tx) => tx.set(page, 'prototypeDevice', v as PrototypeDevice)));
-  view.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Устройство')), device));
-  const open = h('button', { class: 'text-button primary proto-present', type: 'button' }, icon('play', 14), h('span', {}, tr('Открыть просмотр')));
-  open.addEventListener('click', () => host.present(null));
-  const tab = h('button', { class: 'text-button proto-present', type: 'button', title: tr('Отдельная вкладка: удобно показать на втором мониторе') }, h('span', {}, tr('В новой вкладке')));
-  tab.addEventListener('click', () => host.present(null, true));
-  view.append(h('div', { class: 'proto-buttons' }, open, tab));
-  if (host.userTests) {
-    const test = h('button', { class: 'text-button proto-present', type: 'button' }, h('span', {}, tr('Тест на людях…')));
-    test.addEventListener('click', () => host.userTests?.());
-    view.append(h('div', { class: 'proto-buttons' }, test));
+  view.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Фон вокруг экрана')), color));
+  const deviceGroups: { label: string; devices: PrototypeDevice[]; ratio: number }[] = [
+    { label: tr('Телефоны'), devices: ['IPHONE', 'IPHONE_COMPACT', 'IPHONE_MAX', 'PIXEL', 'GALAXY'], ratio: 0.5 },
+    { label: tr('Планшеты'), devices: ['IPAD', 'IPAD_MINI', 'ANDROID_TABLET'], ratio: 1.35 },
+    { label: tr('Компьютеры'), devices: ['MACBOOK', 'DESKTOP'], ratio: 1.7 },
+    { label: tr('Часы'), devices: ['WATCH'], ratio: 0.82 },
+  ];
+  const current = d.get(page, 'prototypeDevice');
+  const device = select(tr('Рамка устройства'), [['NONE', DEVICE_LABELS.NONE]], 'NONE', (v) =>
+    editor.commit(tr('Устройство просмотра'), (tx) => tx.set(page, 'prototypeDevice', v as PrototypeDevice)));
+  for (const { label, devices } of deviceGroups) {
+    device.append(h('optgroup', { label }, ...devices.map((value) => h('option', { value }, DEVICE_LABELS[value]))));
   }
+  device.value = current;
+  view.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Рамка устройства')), device));
+  if (current !== 'NONE') {
+    const preview = h('canvas', { class: 'proto-device-preview', width: 420, height: 200, 'aria-hidden': 'true' });
+    const ctx = preview.getContext('2d');
+    if (ctx) {
+      const ratio = deviceGroups.find(({ devices }) => devices.includes(current))?.ratio ?? 1;
+      const height = Math.min(128, 226 / ratio);
+      const width = height * ratio;
+      const x = (preview.width - width) / 2;
+      const y = (preview.height - height) / 2;
+      drawDevice(ctx, current, x, y, width, height);
+      ctx.fillStyle = '#565a70';
+      ctx.beginPath();
+      ctx.roundRect(x, y, width, height, screenRadius(current, width));
+      ctx.fill();
+      drawDeviceOverlay(ctx, current, x, y, width);
+    }
+    view.append(preview);
+  }
+  view.append(h('div', { class: 'panel-actions proto-buttons' },
+    panelAction(tr('Открыть просмотр'), 'play', () => host.present(null), { primary: true }),
+    panelAction(tr('Просмотр в новой вкладке'), 'link', () => host.present(null, true), { title: tr('Отдельная вкладка: удобно показать на втором мониторе') }),
+    host.userTests ? panelAction(tr('Юзабилити-тесты…'), 'check', () => host.userTests?.()) : null,
+  ));
 }
 
 function hex(c: { r: number; g: number; b: number }): string {
@@ -155,24 +153,22 @@ function buildFlowStart(host: PrototypePanelHost, screen: NodeId): void {
   const { editor } = host;
   const proto = editor.prototype;
   const flow = proto.flows().find((f) => f.nodeId === screen);
-  const toggle = h('button', { class: 'icon-button', type: 'button', title: flow ? tr('Убрать начало потока') : tr('Сделать началом потока'), 'aria-label': flow ? tr('Убрать начало потока') : tr('Сделать началом потока') }, icon(flow ? 'minus' : 'plus', 14));
+  const toggle = h('button', { class: 'icon-button', type: 'button', title: flow ? tr('Убрать начальный экран сценария') : tr('Сделать начальным экраном сценария'), 'aria-label': flow ? tr('Убрать начальный экран сценария') : tr('Сделать начальным экраном сценария') }, icon(flow ? 'minus' : 'plus', 14));
   toggle.addEventListener('click', () => (flow ? proto.removeFlow(screen) : proto.addFlow(screen)));
-  const body = host.section(tr('Начало потока'), toggle);
+  const body = host.section(tr('Начальный экран сценария'), toggle);
   if (!flow) {
     return;
   }
-  const name = h('input', { class: 'proto-input', type: 'text', value: flow.name, 'aria-label': tr('Название потока'), spellcheck: false });
+  const name = h('input', { class: 'proto-input', type: 'text', value: flow.name, 'aria-label': tr('Название сценария'), spellcheck: false });
   name.addEventListener('change', () => {
     const v = name.value.trim();
     if (v && v !== flow.name) proto.updateFlow(screen, { name: v });
   });
-  const desc = h('textarea', { class: 'proto-input proto-desc', rows: 2, placeholder: tr('Описание (необязательно)'), 'aria-label': tr('Описание потока') });
+  const desc = h('textarea', { class: 'proto-input proto-desc', rows: 2, placeholder: tr('Описание (необязательно)'), 'aria-label': tr('Описание сценария') });
   desc.value = flow.description;
   desc.addEventListener('change', () => proto.updateFlow(screen, { description: desc.value }));
   for (const el of [name, desc]) el.addEventListener('keydown', (e) => e.stopPropagation());
-  const play = h('button', { class: 'text-button proto-present', type: 'button' }, icon('play', 14), h('span', {}, tr('Просмотр с этого экрана')));
-  play.addEventListener('click', () => host.present(screen));
-  body.append(name, desc, play);
+  body.append(name, desc, panelAction(tr('Просмотр с этого экрана'), 'play', () => host.present(screen)));
 }
 
 // ---------- scrolling (FR-PRT-030, 031) ----------
@@ -188,14 +184,14 @@ function buildScrolling(host: PrototypePanelHost, id: NodeId): void {
   const body = host.section(tr('Прокрутка'));
   if (isFrame) {
     const overflow = select(tr('Прокрутка содержимого'), [['NONE', tr('Нет')], ['VERTICAL', tr('По вертикали')], ['HORIZONTAL', tr('По горизонтали')], ['BOTH', tr('В обе стороны')]], d.get(id, 'overflowDirection'), (v) => editor.prototype.setOverflow([id], v as OverflowDirection));
-    body.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Содержимое')), overflow));
+    body.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Направление')), overflow));
     if (d.get(id, 'overflowDirection') !== 'NONE' && !d.get(id, 'clipsContent')) {
       body.append(h('p', { class: 'hint small' }, tr('Включите «Обрезать всё, что выходит за рамку» на вкладке «Дизайн»')));
     }
   }
   if (inFrame) {
-    const behaviour = select(tr('Положение при прокрутке'), [['SCROLLS', tr('Прокручивается')], ['FIXED', tr('Закреплён')], ['STICKY', tr('Липкий')]], d.get(id, 'scrollBehavior'), (v) => editor.prototype.setScrollBehavior([id], v as ScrollBehavior));
-    body.append(h('label', { class: 'proto-line', title: tr('Закреплён — остаётся на месте (шапка, таббар). Липкий — прокручивается, пока не дойдёт до верха, и там остаётся.') }, h('span', { class: 'field-label' }, tr('При прокрутке')), behaviour));
+    const behaviour = select(tr('Положение при прокрутке'), [['SCROLLS', tr('Прокручивается')], ['FIXED', tr('Закреплён')], ['STICKY', tr('Закрепляется у края')]], d.get(id, 'scrollBehavior'), (v) => editor.prototype.setScrollBehavior([id], v as ScrollBehavior));
+    body.append(h('label', { class: 'proto-line', title: tr('Закреплён — остаётся на месте (шапка, таббар). «Закрепляется у края» — движется вместе с содержимым, затем остаётся у края области прокрутки.') }, h('span', { class: 'field-label' }, tr('При прокрутке')), behaviour));
   }
 }
 
@@ -227,7 +223,7 @@ function reactionCard(host: PrototypePanelHost, id: NodeId, reaction: Reaction, 
         r.trigger = { type: v as TriggerType };
         if (v === 'AFTER_TIMEOUT') r.trigger.timeout = 800;
         if (v === 'ON_KEY') r.trigger.key = 'Enter';
-      }, tr('Изменить триггер')),
+      }, tr('Изменить условие запуска')),
   );
   const remove = h('button', { class: 'icon-button', type: 'button', title: tr('Удалить взаимодействие'), 'aria-label': tr('Удалить взаимодействие') }, icon('minus', 14));
   remove.addEventListener('click', () => proto.removeReaction(id, index));
@@ -314,12 +310,12 @@ function actionRow(host: PrototypePanelHost, id: NodeId, action: PrototypeAction
     const own = screenOf(d, id);
     const options: [string, string][] = [['', tr('Выберите фрейм…')], ...screens(d, editor.pageId).filter((s) => s !== own).map((s): [string, string] => [s, d.get(s, 'name')])];
     const dest = action.destinationId && isScreen(d, action.destinationId) ? action.destinationId : '';
-    const target = select(tr('Оверлей'), options, dest, (v) => update((list) => {
+    const target = select(tr('Фрейм поверх текущего экрана'), options, dest, (v) => update((list) => {
       const a = list[ai];
       if (a?.type === 'OPEN_OVERLAY' || a?.type === 'SWAP_OVERLAY') a.destinationId = v || null;
-    }, tr('Изменить оверлей')));
+    }, tr('Выбрать всплывающий экран')));
     if (!dest) target.classList.add('proto-missing');
-    row.append(target, overlayEditor(action.overlay, (fn, label) => update((list) => {
+    row.append(h('div', { class: 'subsection-title' }, tr('Фрейм поверх текущего экрана')), target, overlayEditor(action.overlay, (fn, label) => update((list) => {
       const a = list[ai];
       if (a?.type === 'OPEN_OVERLAY' || a?.type === 'SWAP_OVERLAY') a.overlay = fn(a.overlay);
     }, label)));
@@ -511,7 +507,7 @@ const POSITIONS: [OverlayPosition, string][] = [
 /** Overlay placement, closing and dimming (FR-PRT-011). */
 function overlayEditor(settings: OverlaySettings, update: (fn: (s: OverlaySettings) => OverlaySettings, label: string) => void): HTMLElement {
   const box = h('div', { class: 'proto-transition' });
-  const position = select(tr('Положение'), POSITIONS, settings.position, (v) => update((s) => ({ ...s, position: v as OverlayPosition }), tr('Положение оверлея')));
+  const position = select(tr('Положение'), POSITIONS, settings.position, (v) => update((s) => ({ ...s, position: v as OverlayPosition }), tr('Положение поверх экрана')));
   box.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Положение')), position));
   if (settings.position === 'MANUAL' || settings.position === 'RELATIVE') {
     box.append(offsetFields(settings.offset, (offset) => update((s) => ({ ...s, offset }), tr('Смещение оверлея')), settings.position === 'MANUAL' ? tr('От угла') : tr('От низа слоя')));
@@ -588,6 +584,15 @@ const DIRECTIONS: [TransitionDirection, string, string][] = [
   ['BOTTOM', '↓', tr('Вниз: новый экран приходит сверху')],
 ];
 
+const TRANSITION_DETAILS: Partial<Record<TransitionType, string>> = {
+  SMART_ANIMATE: tr('Совпадающие слои плавно переходят между состояниями двух экранов.'),
+  MOVE_IN: tr('Новый экран въезжает поверх неподвижного старого.'),
+  MOVE_OUT: tr('Старый экран уезжает и открывает неподвижный новый.'),
+  PUSH: tr('Новый экран выталкивает старый в том же направлении.'),
+  SLIDE_IN: tr('Новый экран въезжает, а старый слегка сдвигается вслед за ним.'),
+  SLIDE_OUT: tr('Старый экран уезжает, а новый слегка сдвигается к своей позиции.'),
+};
+
 /** Animation of a navigation: kind, direction, curve and duration (FR-PRT-020, 021). */
 function transitionEditor(doc: Document, transition: Transition | null, update: (fn: (t: Transition) => Transition, label: string) => void, allowed: readonly TransitionType[] = Object.keys(TRANSITION_LABELS) as TransitionType[]): HTMLElement {
   const raw = transition ?? { ...DEFAULT_TRANSITION };
@@ -600,6 +605,8 @@ function transitionEditor(doc: Document, transition: Transition | null, update: 
   );
   box.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Анимация')), kind));
   if (t.type === 'INSTANT') return box;
+  const detail = allowed === SCROLL_TRANSITIONS ? undefined : TRANSITION_DETAILS[t.type];
+  if (detail) box.append(h('p', { class: 'hint small' }, detail));
   if (DIRECTIONAL.has(t.type)) {
     const dirs = h('div', { class: 'proto-dirs', role: 'radiogroup', 'aria-label': tr('Направление') });
     for (const [value, arrow, title] of DIRECTIONS) {
@@ -613,9 +620,9 @@ function transitionEditor(doc: Document, transition: Transition | null, update: 
   const shown = resolveTiming(doc, t, null);
   const easingBound = !!t.easingVar && doc.store.isAlive(t.easingVar);
   const durationBound = !!t.durationVar && doc.store.isAlive(t.durationVar);
-  const curve = select(tr('Кривая'), EASING_OPTIONS, easingChoice(shown.easing), (v) => update((old) => ({ ...old, easing: easingFor(v as EasingChoice, old.easing) }), tr('Кривая анимации')));
+  const curve = select(tr('Темп анимации'), EASING_OPTIONS, easingChoice(shown.easing), (v) => update((old) => ({ ...old, easing: easingFor(v as EasingChoice, old.easing) }), tr('Кривая анимации')));
   curve.disabled = easingBound;
-  box.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Кривая')), curve));
+  box.append(h('label', { class: 'proto-line' }, h('span', { class: 'field-label' }, tr('Темп')), curve));
   box.append(...motionVarRow(doc, 'EASING', t, update));
   if (shown.easing.type !== 'SPRING') {
     const ms = h('input', { class: 'proto-input proto-number', type: 'number', min: 1, max: 10000, step: 50, value: String(shown.duration), 'aria-label': tr('Длительность, мс'), disabled: durationBound });

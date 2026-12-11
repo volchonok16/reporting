@@ -52,6 +52,8 @@ const ICONS: Record<string, string> = {
   rectangle: 'M3 3.5h10v9H3z',
   ellipse: 'M8 3a5 5 0 1 0 0 10A5 5 0 0 0 8 3z',
   line: 'M3 13L13 3',
+  lineHorizontal: 'M3 8h10',
+  lineVertical: 'M8 3v10',
   arrow: 'M3 13L13 3M7.5 3H13v5.5',
   pen: 'M8 1.8l4.2 5.6L10 12.5H6L3.8 7.4zM8 1.8v5.4M8.9 8.1a.9.9 0 1 1-1.8 0 .9.9 0 1 1 1.8 0zM6 14.3h4',
   vector: 'M3 12.5C5 4 11 12 13 3.5M2 11.5h2v2H2zM12 2.5h2v2h-2z',
@@ -67,6 +69,9 @@ const ICONS: Record<string, string> = {
   waves: 'M2 6.5c2-1.6 4-1.6 6 0s4 1.6 6 0M2 10.5c2-1.6 4-1.6 6 0s4 1.6 6 0',
   backdrop: 'M3 2.5h10a.5.5 0 0 1 .5.5v10a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5zM6 4.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM10.5 8a2.5 2.5 0 1 1 0 5',
   doodle: 'M2 11.5c1.5-3 3-6 4.5-6s-1 6 1 6 2.5-5 4-5 .5 4 2.5 4',
+  dots: 'M4.2 4.2a1.1 1.1 0 1 1-2.2 0 1.1 1.1 0 0 1 2.2 0zM9.3 3.6a1.4 1.4 0 1 1-2.8 0 1.4 1.4 0 0 1 2.8 0zM13.6 4.6a.8.8 0 1 1-1.6 0 .8.8 0 0 1 1.6 0zM4.4 8.6a1.3 1.3 0 1 1-2.6 0 1.3 1.3 0 0 1 2.6 0zM9.5 8a1.6 1.6 0 1 1-3.2 0 1.6 1.6 0 0 1 3.2 0zM14 9a.9.9 0 1 1-1.8 0 .9.9 0 0 1 1.8 0zM4 13.2a.7.7 0 1 1-1.4 0 .7.7 0 0 1 1.4 0zM8.6 13.4a.8.8 0 1 1-1.6 0 .8.8 0 0 1 1.6 0z',
+  rays: 'M8 8L8 1.6M8 8L12.6 3.2M8 8L14.4 8M8 8L12.4 12.6M8 8L8 14.4M8 8L3.4 12.6M8 8L1.6 8M8 8L3.4 3.4',
+  pattern: 'M2.5 2.5h11v11h-11zM2.5 7.5l5-5m-5 10 10-10m-5 11 6-6',
   palette: 'M8 2.5a5.5 5.5 0 1 0 0 11c.9 0 1.3-.6 1.1-1.3-.3-.9.3-1.7 1.2-1.7h1.3a2.4 2.4 0 0 0 2.4-2.6C13.7 4.8 11.2 2.5 8 2.5zM5 7.5a.8.8 0 1 0 0-.1zM7 5a.8.8 0 1 0 0-.1zM10 5.2a.8.8 0 1 0 0-.1z',
   imageTiles: 'M2.5 3h11v10h-11zM8 3v10M2.5 8h11M4 6.5l1.5-1.5 1 1M10 11.5l1-1 1.5 1.5',
   text: 'M3 3.5h10M8 3.5V13M6 13h4',
@@ -150,7 +155,11 @@ const ICONS: Record<string, string> = {
   alignVCenter: 'M2 8h12M5 4v8M10 5.5v5',
   alignBottom: 'M2 13.5h12M5 3v8M10 6v5',
   command: 'M5 2a3 3 0 1 0 0 6h6a3 3 0 1 0 0-6 3 3 0 0 0-3 3v6a3 3 0 1 0 3-3H5a3 3 0 1 0 3 3V5a3 3 0 0 0-3-3z',
+  share: 'M4 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3zM12 2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3zM12 11a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3zM5.4 7.2l5.2-2.9M5.4 8.8l5.2 2.9',
   menu: 'M2.5 4h11M2.5 8h11M2.5 12h11',
+  filter: 'M2.5 3.5h11L9.5 8v3.5l-3 1.5V8z',
+  sort: 'M4 3v10m-2-2 2 2 2-2M8 4h6M8 8h4M8 12h2',
+  bell: 'M5.5 12h5M6.5 14h3M3 11h10l-1.5-2V6a3.5 3.5 0 0 0-7 0v3z',
   close: 'M4 4l8 8M12 4l-8 8',
   clip: 'M2.5 5.5h8v8M5.5 2.5v8h8',
   radius: 'M2.5 13.5V8a5.5 5.5 0 0 1 5.5-5.5h5.5',
@@ -165,6 +174,9 @@ const ICONS: Record<string, string> = {
   textCenter: 'M2.5 4h11M4.5 8h7M3.5 12h9',
   textRight: 'M2.5 4h11M6.5 8h7M4.5 12h9',
   textJustify: 'M2.5 4h11M2.5 8h11M2.5 12h11',
+  // Line height and letter spacing (the text panel, as in Figma): lines with a vertical arrow, an A with horizontal arrows.
+  lineHeight: 'M2 4.5h7.2M2 8h7.2M2 11.5h7.2M12.3 3v10M10.7 4.8 12.3 3l1.6 1.8M10.7 11.2 12.3 13l1.6-1.8',
+  letterSpacing: 'M1.2 8h2.4M12.4 8h2.4M2.8 6.3 1.2 8l1.6 1.7M13.2 6.3 14.8 8l-1.6 1.7M6.4 12.2 8 3.6l1.6 8.6M7 9.2h2',
   gap: 'M2 2.5v11M14 2.5v11M6 5.5h4v5H6z',
   // Padding in pairs (UI-005): the two edges and the room between them.
   padX: 'M2 2.5v11M14 2.5v11M5 8h6M6.8 6.2 5 8l1.8 1.8M9.2 6.2 11 8l-1.8 1.8',
@@ -184,6 +196,7 @@ const ICONS: Record<string, string> = {
   reset: 'M3 8a5 5 0 1 0 1.5-3.6M3 2.5V5h2.5',
   variable: 'M8 2l5 3v6l-5 3-5-3V5zM8 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z',
   table: 'M2.5 3.5h11v9h-11zM2.5 6.5h11M6.5 6.5v6',
+  colorTarget: 'M8 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12zM8 5a3 3 0 1 1 0 6 3 3 0 0 1 0-6z',
   styles: 'M4.5 3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM11.5 3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM4.5 10a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM11.5 10a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z',
   sliders: 'M3 4.5h10M3 11.5h10M6 3v3M10 10v3',
   back: 'M9.5 3.5L5 8l4.5 4.5',
@@ -214,6 +227,7 @@ const ICONS: Record<string, string> = {
   // A question mark centred in the box (the ring is the button's border): a text glyph sat off centre.
   question: 'M5.6 6a2.4 2.4 0 1 1 3.5 2.1c-.7.4-1.1.9-1.1 1.6v.4M8 12.6v.1',
   help: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zM6.3 6.3a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1v.4M8 11.4v.1',
+  helpBook: 'M8 4.2c-1.7-1.5-3.5-1.9-6-1.3v9.3c2.5-.6 4.3-.2 6 1.3 1.7-1.5 3.5-1.9 6-1.3V2.9c-2.5-.6-4.3-.2-6 1.3zM8 4.2v9.3M4.2 6.2l1.6.4M10.2 6.6l1.6-.4M4.2 8.5l1.6.4M10.2 8.9l1.6-.4',
   fit: 'M2.5 5.5v-3h3M13.5 5.5v-3h-3M2.5 10.5v3h3M13.5 10.5v3h-3M5.5 6h5v4h-5z',
   expand: 'M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9',
 };
@@ -221,6 +235,12 @@ const ICONS: Record<string, string> = {
 /** Grey rows where a list is coming (a skeleton screen); screen readers hear `label` instead. */
 export function skeletonRows(label: string, rows = 4, tall = false): HTMLElement {
   return h('div', { class: `skeleton-rows${tall ? ' tall' : ''}`, role: 'status', 'aria-busy': 'true', 'aria-label': label }, ...Array.from({ length: rows }, () => h('i', {})));
+}
+
+/** A labelled action in a property panel, sized consistently with its fields. */
+export function panelAction(label: string, symbol: string, run: () => void, attrs: { title?: string; primary?: boolean; featured?: boolean } = {}): HTMLButtonElement {
+  const style = attrs.primary ? ' primary' : attrs.featured ? ' panel-action-featured' : '';
+  return h('button', { class: 'text-button wide panel-action' + style, type: 'button', title: attrs.title ?? label, onclick: run }, icon(symbol, 14), h('span', {}, label));
 }
 
 export function icon(name: keyof typeof ICONS | string, size = 16): SVGSVGElement {
@@ -241,7 +261,7 @@ export function icon(name: keyof typeof ICONS | string, size = 16): SVGSVGElemen
   return svg;
 }
 
-/** Smart actions (✦): a big four-point star and two small ones, filled with the text colour. */
+/** AI actions badge, sized like the other toolbar icons. */
 export function sparkles(size = 18): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
@@ -249,16 +269,16 @@ export function sparkles(size = 18): SVGSVGElement {
   svg.setAttribute('height', String(size));
   svg.setAttribute('aria-hidden', 'true');
   svg.classList.add('icon', 'sparkles');
-  for (const d of [
-    'M10 2.5c.7 5.2 2.9 7.4 8.1 8.1-5.2.7-7.4 2.9-8.1 8.1-.7-5.2-2.9-7.4-8.1-8.1 5.2-.7 7.4-2.9 8.1-8.1Z',
-    'M19 1.5c.3 2 1.1 2.8 3.1 3.1-2 .3-2.8 1.1-3.1 3.1-.3-2-1.1-2.8-3.1-3.1 2-.3 2.8-1.1 3.1-3.1Z',
-    'M18.5 15c.25 1.6.9 2.25 2.5 2.5-1.6.25-2.25.9-2.5 2.5-.25-1.6-.9-2.25-2.5-2.5 1.6-.25 2.25-.9 2.5-2.5Z',
-  ]) {
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', d);
-    path.setAttribute('fill', 'currentColor');
-    svg.append(path);
-  }
+  const outline = document.createElementNS(SVG_NS, 'rect');
+  for (const [key, value] of Object.entries({ x: '2', y: '2', width: '20', height: '20', rx: '5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5' })) outline.setAttribute(key, value);
+  const letters = document.createElementNS(SVG_NS, 'path');
+  letters.setAttribute('d', 'M6.5 16l3.25-8L13 16M7.75 13h4M16.5 8v8');
+  letters.setAttribute('fill', 'none');
+  letters.setAttribute('stroke', 'currentColor');
+  letters.setAttribute('stroke-width', '1.6');
+  letters.setAttribute('stroke-linecap', 'round');
+  letters.setAttribute('stroke-linejoin', 'round');
+  svg.append(outline, letters);
   return svg;
 }
 
@@ -290,11 +310,11 @@ export function brandMark(size = 20): SVGSVGElement {
 }
 
 /** Icon for a node type in the layers panel. */
-export function typeIcon(type: string, autoLayout: boolean): SVGSVGElement {
+export function typeIcon(type: string): SVGSVGElement {
   if (type === 'COMPONENT') return icon('component', 14);
   if (type === 'COMPONENT_SET') return icon('componentSet', 14);
   if (type === 'INSTANCE') return icon('instance', 14);
-  if (type === 'FRAME') return icon(autoLayout ? 'padding' : 'frame', 14);
+  if (type === 'FRAME') return icon('frame', 14);
   if (type === 'SECTION') return icon('section', 14);
   if (type === 'SLICE') return icon('slice', 14);
   if (type === 'GROUP') return icon('group', 14);
@@ -302,7 +322,6 @@ export function typeIcon(type: string, autoLayout: boolean): SVGSVGElement {
   if (type === 'LINE') return icon('line', 14);
   if (type === 'POLYGON') return icon('polygon', 14);
   if (type === 'VECTOR') return icon('vector', 14);
-  if (type === 'BOOLEAN_OPERATION') return icon('union', 14);
   if (type === 'STAR') return icon('star', 14);
   if (type === 'TEXT') return icon('text', 14);
   return icon('rectangle', 14);
@@ -321,5 +340,13 @@ export function download(blob: Blob, filename: string): void {
 
 /** A small "?" that opens the help at an article (the app listens for the event). */
 export function helpLink(article: string): HTMLButtonElement {
-  return h('button', { class: 'help-link-icon', type: 'button', title: tr('Справка по разделу'), 'aria-label': tr('Справка по разделу'), onclick: () => window.dispatchEvent(new CustomEvent('cs-help', { detail: article })) }, icon('question', 12));
+  return h('button', { class: 'help-link-icon', type: 'button', title: tr('Справка по разделу'), 'aria-label': tr('Справка по разделу'), onclick: () => window.dispatchEvent(new CustomEvent('cs-help', { detail: article })) }, icon('helpBook', 14));
+}
+
+
+/** Compact samples at the end of an inspector disclosure. */
+export function selectionPreview(samples: HTMLElement[], count: number): HTMLElement {
+  const rest = count - samples.length;
+  return h('span', { class: 'selection-preview', 'aria-hidden': 'true' },
+    ...samples, rest > 0 ? h('span', { class: 'selection-preview-count' }, `+${rest}`) : null);
 }

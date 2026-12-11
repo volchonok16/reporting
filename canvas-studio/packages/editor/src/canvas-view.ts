@@ -4,20 +4,23 @@
 
 import type { TextMentions } from './ui/text-mentions.ts';
 import { isDark, onThemeChange } from './theme.ts';
+import { isSlides } from './slides.ts';
 import { play } from './sounds.ts';
 import { CanvasInk } from './canvas-ink.ts';
 import { tr } from '#core';
 import { CONNECT_HANDLE, connectHandlePoint, drawConnectHandle, drawConnections, drawFlowFlag, drawPendingConnection } from './prototype/overlay.ts';
 import { screenOf } from './prototype/model.ts';
 import { type HandleMirror, DEV_STATUS_LABELS, hexToColor, isFrameLike, isGradient, rgba, type DevStatus, solid, type Color, type GradientPaint, type NodeId, type NodeProps, type NodeType, type VectorNetwork } from '#core';
+import { contrast } from './color-math.ts';
 import { cssColor, colorProfile, context2d, setColorProfile } from '#render';
-import { caretAt, indexAt, lineOffset, scaleNode, strokeLinePaths, textStyleOf } from '#layout';
+import { caretAt, indexAt, lineOffset, scaleNode, strokeLinePaths, textBlockTop, textStyleOf } from '#layout';
 import { widthAt, cubicOf, handlesAt, vertexMirror, pointInPolygon, eraseFill, eraseNetwork, simplifyNetwork, cutNetworkSegment, detachVertex, findFaces, refillPart, flattenPaths, loopPath, nearestSegment, regionAt, splitNetworkSegment, strokeChains, toggleRegionAt } from '#geometry';
 import { pathOf } from '#render';
 import { addStop } from './ui/paint-editor.ts';
+import { ColorHarmony } from './ui/color-harmony.ts';
 import { h, icon } from './ui/dom.ts';
 import { visionFilter, VISIONS, type Vision } from './vision.ts';
-import { apply, invert, rectFromPoints, transformCorners, intersects, isConvexQuad, polygonPoints, starPoints, warpOutline, type Matrix, type Point, type Rect } from '#geometry';
+import { apply, canExtrude, containsRect, extrusionBack, invert, rectFromPoints, transformCorners, intersects, isConvexQuad, perspectiveThickness, polygonPoints, starPoints, warpOutline, withPerspectiveCorners, type Matrix, type Point, type Rect } from '#geometry';
 import { Canvas2DRenderer, cssFont, Viewport } from '#render';
 import { normalizeVector, round2, normalizeAngle, shownPageBackground, type Editor, type EditorGesture, type Guide } from './editor.ts';
 import { IS_MAC } from './keyboard.ts';
@@ -30,12 +33,11 @@ import { AnnotateView } from './annotate.ts';
 import { BoardView } from './board-view.ts';
 import { lockedAt } from './board-actions.ts';
 import { addNeighbour, boardObjectOf, editableTextOf, isConnector, smoothStroke } from './board.ts';
-import { linkOfCard } from './link-card.ts';
-import { openLink } from './text-links.ts';
+import { linkOfCard, openBoardLink } from './link-card.ts';
 import { cellAt } from './shape-builder.ts';
 import { collectTargets, neighbourDistances, snapRect, snapValue, type SnapTargets } from './snapping.ts';
 import { measureRects, type SpacingMatch } from '#geometry';
-import { drawGuides, drawLayoutGrids, drawLoupe, drawMeasurements, drawNewGuide, drawPixelGrid, drawRulers, drawSpacing, RULER, SPACING_COLOR } from './precision-overlay.ts';
+import { drawDeckGuides, drawGuides, drawLayoutGrids, drawLoupe, drawMeasurements, drawNewGuide, drawPixelGrid, drawRulers, drawSpacing, RULER, SPACING_COLOR } from './precision-overlay.ts';
 
 const ACCENT = '#4F5BD5';
 /** Components and instances are shown in purple, as designers expect from Figma. */
@@ -60,8 +62,14 @@ const RADIUS_HANDLE = 8;
 /** Pencil stroke, px: Figma's default round 3 px. */
 const WARP_HANDLE = 10;
 const DRAG_THRESHOLD = 3;
+const DRAG_PREVIEW_VIEWPORT_SHARE = 0.3;
+const DRAG_CANVAS_BUDGET_MS = 8;
 
 type HandleDir = { hx: -1 | 0 | 1; hy: -1 | 0 | 1 };
+
+type WarpTarget =
+  | { corner: number; point: Point }
+  | { corner: 'thickness'; point: Point; anchor: Point; axis: Point };
 
 type Mode =
   | { kind: 'idle' }
@@ -91,8 +99,12 @@ type Mode =
       shift: Point;
       /** The part of `shift` that snapping added: the picture glides over it (FEAT-150). */
       snap?: Point;
+      canvasPreview: boolean;
+      largeCanvasPreview: boolean;
+      slowPreviewFrames: number;
+      liftPending: boolean;
     }
-  | { kind: 'marquee'; start: Point; container: NodeId; base: NodeId[]; clicked: NodeId | null; moved: boolean; /** Mod: nested layers too. */ deep?: boolean }
+  | { kind: 'marquee'; start: Point; container: NodeId; base: NodeId[]; clicked: NodeId | null; moved: boolean; slop?: number; exitFocus?: boolean; contained?: boolean; /** Mod: nested layers too. */ deep?: boolean }
   | {
       kind: 'resize';
       gesture: EditorGesture;
@@ -105,7 +117,7 @@ type Mode =
     }
   | { kind: 'gradient'; gesture: EditorGesture | null; part: 'from' | 'to' | 'stop' | 'line'; stop: number; t: number; screen: Point }
   | { kind: 'radius'; gesture: EditorGesture; id: NodeId; corner: number; only: boolean }
-  | { kind: 'warp'; gesture: EditorGesture; id: NodeId; corner: number }
+  | { kind: 'warp'; gesture: EditorGesture; id: NodeId; target: WarpTarget; offset: Point }
   | { kind: 'arc'; gesture: EditorGesture; id: NodeId; part: 'sweep' | 'start' | 'ratio' }
   | { kind: 'pencil'; points: Point[]; parent: NodeId; ink: Color }
   | { kind: 'builder'; chosen: number[]; remove: boolean }
@@ -153,6 +165,11 @@ export class CanvasView {
   private radiusLabel: { p: Point; text: string } | null = null;
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
+  private readonly contentCanvas: HTMLCanvasElement;
+  private readonly contentCtx: CanvasRenderingContext2D;
+  private contentFrameNeeded = true;
+  private readonly harmony: ColorHarmony;
+  private contentView: { zoom: number; offsetX: number; offsetY: number; preview: number; eyedropper: boolean; gpu: boolean } | null = null;
   private readonly editor: Editor;
   /** Board tools, "+" handles and connector ends (FEAT-083). */
   readonly board: BoardView;
@@ -204,7 +221,7 @@ export class CanvasView {
     this.renderer = renderer;
     // The file's colour profile (step 9) before any canvas is made: they are made in its space.
     setColorProfile(editor.doc.get(editor.doc.rootId, 'colorProfile'));
-    this.renderer.pageBackground = shownPageBackground;
+    this.renderer.pageBackground = (color) => shownPageBackground(color, isSlides(this.editor.doc));
     this.renderer.ink = new CanvasInk(editor).forNode;
     this.renderer.pagePattern = BoardView.pattern(editor);
     this.board = new BoardView(editor, { request: () => this.request(false), focus: () => this.focus() });
@@ -219,19 +236,27 @@ export class CanvasView {
     onThemeChange(() => this.refreshAll());
     this.element = document.createElement('div');
     this.element.className = 'canvas-view';
+    this.harmony = new ColorHarmony(editor, (content) => this.request(content));
     this.canvas = document.createElement('canvas');
+    this.canvas.className = 'canvas-overlay';
     this.canvas.tabIndex = 0;
     this.canvas.setAttribute('aria-label', tr('Холст'));
     // The page on the GPU when the browser can (tiles.ts); this canvas then only shows hover, selection and the like over it.
     this.tiles = gpuWanted() ? TileLayer.create(renderer) : null;
-    const ctx = context2d(this.canvas, { alpha: this.tiles !== null });
+    const ctx = context2d(this.canvas);
     if (!ctx) throw new Error(tr('Canvas 2D недоступен'));
     this.ctx = ctx;
-    // Under the canvas of hover and selection.
+    this.contentCanvas = document.createElement('canvas');
+    this.contentCanvas.className = 'canvas-content';
+    this.contentCanvas.setAttribute('aria-hidden', 'true');
+    const contentCtx = context2d(this.contentCanvas, { alpha: this.tiles !== null });
+    if (!contentCtx) throw new Error(tr('Canvas 2D недоступен'));
+    this.contentCtx = contentCtx;
     if (this.tiles) {
-      this.element.prepend(this.tiles.canvas);
-      this.tiles.onNeedFrame = () => this.request(false);
+      this.element.append(this.tiles.canvas);
+      this.tiles.onNeedFrame = () => this.requestContentFrame();
     }
+    this.element.append(this.contentCanvas);
     this.textArea = document.createElement('textarea');
     this.textArea.className = 'text-editor';
     this.textArea.spellcheck = true;
@@ -268,6 +293,7 @@ export class CanvasView {
       editor.placeInstance(component, world);
       this.focus();
     });
+    this.element.append(this.harmony.el);
     this.canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
     this.canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
     this.canvas.addEventListener('pointerup', (e) => this.onPointerUp(e));
@@ -309,10 +335,12 @@ export class CanvasView {
     editor.events.on('appear', (ids) => this.greet(ids));
     // Another page or file: nothing of the old tiles may show through.
     editor.events.on('page', () => {
+      this.harmony.reset();
       this.tiles?.clear();
       this.request();
     });
     editor.events.on('document', () => {
+      this.harmony.reset();
       this.tiles?.clear();
       this.request();
     });
@@ -326,12 +354,18 @@ export class CanvasView {
         this.renderer.plainTextFor = now;
         const areas = [before, now].filter((x): x is NodeId => !!x && editor.doc.store.isAlive(x)).map((x) => editor.scene.renderBounds(x));
         editor.scene.damageAreas(areas);
+        this.request();
       }
       if (id) this.beginTextEditing(id);
       else this.endTextEditing();
     });
     editor.events.on('textSelection', () => this.onTextSelection());
     editor.events.on('tool', (tool) => {
+      this.harmony.reset();
+      if (tool === 'color-harmony' && editor.doc.readOnly) {
+        editor.setTool('select');
+        return;
+      }
       if (tool !== 'pen' && tool !== 'select') this.pen = null;
       this.updateCursor();
       // The eraser's circle and the "+" handles belong to tools: they go with them.
@@ -377,6 +411,10 @@ export class CanvasView {
     this.canvas.focus({ preventScroll: true });
   }
 
+  hasKeyboardFocus(): boolean {
+    return document.activeElement === this.canvas;
+  }
+
   /** A second finger came down: what the first one began is undone, the pinch takes over. */
   cancelPointer(): void {
     if (this.mode.kind !== 'idle') this.cancelMode();
@@ -401,7 +439,7 @@ export class CanvasView {
       this.editor.selectMeasurement(null);
       active = true;
     }
-    if (!active && (this.editor.tool === 'eyedropper' || this.editor.tool === 'comment' || this.editor.tool === 'annotate')) {
+    if (!active && (this.editor.tool === 'eyedropper' || this.editor.tool === 'color-harmony' || this.editor.tool === 'comment' || this.editor.tool === 'annotate')) {
       this.editor.setTool('select');
       active = true;
     }
@@ -484,6 +522,8 @@ export class CanvasView {
   }
   private contentDirty = true;
   private settle: ReturnType<typeof setTimeout> | null = null;
+  /** Keep the final Canvas 2D image until WebGL can show every visible tile. */
+  private dragTiles: 'pending' | 'ready' | null = null;
 
   private drawContent(width: number, height: number): void {
     const vp = this.editor.viewport;
@@ -491,16 +531,33 @@ export class CanvasView {
     // Pixel preview, magnified: one small picture of the page, enlarged without smoothing (not tiles).
     const preview = this.editor.view.pixelPreview;
     const pixels = preview > 0 && vp.zoom * this.dpr > preview;
-    const gpu = this.tiles !== null && this.tiles.usable && this.editor.tool !== 'eyedropper' && !pixels;
+    const tilesAvailable = this.tiles !== null && this.tiles.usable && this.editor.tool !== 'eyedropper' && this.editor.tool !== 'color-harmony' && !pixels;
+    const move = this.mode.kind === 'move' ? this.mode : null;
+    if ((move?.canvasPreview || move?.largeCanvasPreview) && move.ids.some((id) => this.editor.inAutoLayout(id))) {
+      move.liftPending = true;
+      move.canvasPreview = false;
+      move.largeCanvasPreview = false;
+    }
+    const canvasPreview = tilesAvailable && !!(move?.canvasPreview || move?.largeCanvasPreview);
+    if (canvasPreview) this.dragTiles = 'pending';
+    else if (!tilesAvailable || this.mode.kind !== 'idle') this.dragTiles = null;
+    const c = this.cache;
+    const same = c && !this.contentDirty && c.width === width && c.height === height && c.dpr === this.dpr;
+    const sameView = same && c.zoom === vp.zoom && c.offsetX === vp.offsetX && c.offsetY === vp.offsetY;
+    if (this.dragTiles === 'ready' && !sameView) this.dragTiles = 'pending';
+    const warming = !canvasPreview && this.dragTiles === 'pending';
+    const gpu = tilesAvailable && !canvasPreview && !warming;
+    this.contentCanvas.hidden = gpu;
     if (this.tiles) {
       this.tiles.canvas.hidden = !gpu;
       if (!gpu) this.dropLift();
       const damage = this.editor.scene.takeDamage();
-      this.tiles.damage(damage.all || !gpu, damage.rects);
+      this.tiles.damage(damage.all || !tilesAvailable, damage.rects);
     }
     if (gpu) {
-      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      const prepared = this.dragTiles === 'ready';
+      this.dragTiles = null;
+      this.contentDirty = false;
       const page = this.editor.doc.get(this.editor.pageId, 'backgroundColor');
       // Before the tiles take the damage: dropping the lift damages where the layers are now.
       const offset = this.liftOffset();
@@ -508,11 +565,12 @@ export class CanvasView {
         const late = this.editor.scene.takeDamage();
         this.tiles!.damage(late.all, late.rects);
       }
-      const done = this.tiles!.render(this.editor.scene, vp, width, height, this.dpr, this.renderer.pageBackground ? this.renderer.pageBackground(page) : page, offset);
+      const done = this.tiles!.render(this.editor.scene, vp, width, height, this.dpr, this.renderer.pageBackground ? this.renderer.pageBackground(page) : page, offset, prepared);
       this.lastStats = { drawn: this.tiles!.stats.drawn, culled: this.tiles!.stats.missing, ms: this.tiles!.stats.ms };
       this.cache = null;
       // Tiles still to draw: the next frame goes on with them.
-      if (!done) this.request(false);
+      if (!done) this.requestContentFrame();
+      if (move?.liftPending) this.scheduleMoveLift(move);
       return;
     }
     if (pixels) {
@@ -520,15 +578,13 @@ export class CanvasView {
       this.cache = null;
       return;
     }
-    const c = this.cache;
-    const same = c && !this.contentDirty && c.width === width && c.height === height && c.dpr === this.dpr;
-    if (same && (c.zoom !== vp.zoom || c.offsetX !== vp.offsetX || c.offsetY !== vp.offsetY)) {
+    if (same && !sameView && !warming) {
       const k = vp.zoom / c.zoom;
-      const ctx = this.ctx;
+      const ctx = this.contentCtx;
       const page = this.editor.doc.get(this.editor.pageId, 'backgroundColor');
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.fillStyle = cssColor(this.renderer.pageBackground ? this.renderer.pageBackground(page) : page);
-      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.fillRect(0, 0, this.contentCanvas.width, this.contentCanvas.height);
       ctx.setTransform(this.dpr * k, 0, 0, this.dpr * k, this.dpr * (vp.offsetX - c.offsetX * k), this.dpr * (vp.offsetY - c.offsetY * k));
       ctx.imageSmoothingEnabled = true;
       ctx.drawImage(c.canvas, 0, 0, width, height);
@@ -540,24 +596,46 @@ export class CanvasView {
       }, 120);
       return;
     }
-    if (same && c.zoom === vp.zoom && c.offsetX === vp.offsetX && c.offsetY === vp.offsetY) {
+    if (sameView) {
+      if (warming) {
+        if (this.tiles!.prepareVisible(this.editor.scene, vp, width, height, this.dpr)) this.dragTiles = 'ready';
+        // Switch on the following frame so the last texture upload and compositing get separate budgets.
+        this.requestContentFrame();
+      }
       // Nothing moved (hover, selection): the picture as it is.
-      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-      this.ctx.drawImage(c.canvas, 0, 0);
+      this.contentCtx.setTransform(1, 0, 0, 1, 0, 0);
+      this.contentCtx.drawImage(c.canvas, 0, 0);
       return;
     }
     this.contentDirty = false;
-    this.lastStats = this.renderer.renderPage({ ctx: this.ctx, width, height, dpr: this.dpr }, this.editor.scene, this.editor.viewport);
-    if (this.lastStats.ms < 16) {
+    if (canvasPreview || warming) {
+      this.contentCtx.setTransform(1, 0, 0, 1, 0, 0);
+      this.contentCtx.clearRect(0, 0, this.contentCanvas.width, this.contentCanvas.height);
+    }
+    this.lastStats = this.renderer.renderPage({ ctx: this.contentCtx, width, height, dpr: this.dpr }, this.editor.scene, this.editor.viewport);
+    if (canvasPreview && move) {
+      // Moving back to WebGL creates a texture and refreshes the affected
+      // tiles. Keep a responsive Canvas 2D preview until the pointer is released.
+      move.slowPreviewFrames = this.lastStats.ms > DRAG_CANVAS_BUDGET_MS ? move.slowPreviewFrames + 1 : 0;
+      if (move.slowPreviewFrames >= 2) {
+        if (move.largeCanvasPreview && move.liftPending) this.scheduleMoveLift(move);
+        if (move.canvasPreview) {
+          move.canvasPreview = false;
+          this.request();
+        }
+      }
+    }
+    if (warming) this.requestContentFrame();
+    if (canvasPreview || (!warming && this.lastStats.ms < 16)) {
       this.cache = null;
       return;
     }
     const canvas = this.cache?.canvas ?? document.createElement('canvas');
-    if (canvas.width !== this.canvas.width || canvas.height !== this.canvas.height) {
-      canvas.width = this.canvas.width;
-      canvas.height = this.canvas.height;
+    if (canvas.width !== this.contentCanvas.width || canvas.height !== this.contentCanvas.height) {
+      canvas.width = this.contentCanvas.width;
+      canvas.height = this.contentCanvas.height;
     }
-    context2d(canvas)!.drawImage(this.canvas, 0, 0);
+    context2d(canvas)!.drawImage(this.contentCanvas, 0, 0);
     this.cache = { canvas, zoom: vp.zoom, offsetX: vp.offsetX, offsetY: vp.offsetY, width, height, dpr: this.dpr };
   }
 
@@ -582,7 +660,7 @@ export class CanvasView {
     small.offsetY = -y0 * scale;
     this.contentDirty = false;
     this.lastStats = this.renderer.renderPage({ ctx: context2d(canvas)!, width: w, height: h, dpr: 1 }, this.editor.scene, small);
-    const ctx = this.ctx;
+    const ctx = this.contentCtx;
     const k = (vp.zoom * this.dpr) / scale;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = false;
@@ -598,6 +676,11 @@ export class CanvasView {
     this.canvas.height = Math.max(1, Math.round(rect.height * this.dpr));
     this.canvas.style.width = `${rect.width}px`;
     this.canvas.style.height = `${rect.height}px`;
+    this.contentCanvas.width = this.canvas.width;
+    this.contentCanvas.height = this.canvas.height;
+    this.contentCanvas.style.width = this.canvas.style.width;
+    this.contentCanvas.style.height = this.canvas.style.height;
+    this.contentDirty = true;
     if (this.tiles) {
       this.tiles.resize(this.canvas.width, this.canvas.height);
       this.tiles.canvas.style.width = `${rect.width}px`;
@@ -610,6 +693,11 @@ export class CanvasView {
     else if (wholeSlide) this.editor.fitStage();
     else if (this.editor.slideStage) this.editor.requestViewport();
     this.render();
+  }
+
+  private requestContentFrame(): void {
+    this.contentFrameNeeded = true;
+    this.request(false);
   }
 
   /** Next redraw of moving fills (videos, animated GIFs) — about 30 frames a second while one is in view. */
@@ -626,7 +714,23 @@ export class CanvasView {
       scene.damageAreas(ids.map((id) => scene.renderBounds(id)));
       this.contentDirty = true;
     }
-    this.drawContent(width, height);
+    const { zoom, offsetX, offsetY } = this.editor.viewport;
+    const preview = this.editor.view.pixelPreview;
+    const eyedropper = this.editor.tool === 'eyedropper' || this.editor.tool === 'color-harmony';
+    const gpu = this.tiles?.usable === true;
+    const previous = this.contentView;
+    if (this.busy || this.appearing || this.dragTiles || this.contentDirty || this.contentFrameNeeded || !previous ||
+        previous.zoom !== zoom || previous.offsetX !== offsetX || previous.offsetY !== offsetY ||
+        previous.preview !== preview || previous.eyedropper !== eyedropper || previous.gpu !== gpu) {
+      this.contentView = { zoom, offsetX, offsetY, preview, eyedropper, gpu };
+      this.contentFrameNeeded = false;
+      this.renderer.fillPreview = this.harmony.preview;
+      try {
+        this.drawContent(width, height);
+      } finally {
+        this.renderer.fillPreview = null;
+      }
+    }
     if (this.renderer.animated.size > 0 && !this.motion) {
       this.motion = setTimeout(() => {
         this.motion = null;
@@ -640,6 +744,8 @@ export class CanvasView {
     }
     // The eyedropper reads the rendered content before overlays are drawn on top.
     this.loupe = this.editor.tool === 'eyedropper' && this.pointer ? this.sample(this.pointer) : null;
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     this.drawOverlay();
     this.onStats?.(this.lastStats);
   }
@@ -667,7 +773,7 @@ export class CanvasView {
       const b = editor.scene.bounds(focus);
       const a = this.screenPoint({ x: b.x, y: b.y });
       const c = this.screenPoint({ x: b.x + b.width, y: b.y + b.height });
-      const bg = shownPageBackground(d.get(editor.pageId, 'backgroundColor'));
+      const bg = shownPageBackground(d.get(editor.pageId, 'backgroundColor'), isSlides(d));
       ctx.save();
       ctx.fillStyle = `rgb(${Math.round(bg.r * 255)} ${Math.round(bg.g * 255)} ${Math.round(bg.b * 255)})`;
       ctx.beginPath();
@@ -678,6 +784,7 @@ export class CanvasView {
     }
     drawPixelGrid(ctx, editor);
     drawLayoutGrids(ctx, editor);
+    drawDeckGuides(ctx, editor);
     drawGuides(ctx, editor, this.mode.kind === 'guide' && this.mode.owner ? { owner: this.mode.owner, index: this.mode.index } : this.hoverGuide);
 
     // Masks are invisible themselves: a dashed outline shows where a selected mask (or the mask inside a selected group) crops.
@@ -734,6 +841,7 @@ export class CanvasView {
     const screen = editor.screenSize;
     for (const id of sections) this.drawSectionTitle(ctx, id);
     const protoFlows = editor.prototype.mode === 'prototype' ? editor.prototype.flows() : [];
+    const dark = isDark();
     for (const id of titled) {
       const type = d.type(id);
       const isComponent = type === 'COMPONENT' || type === 'COMPONENT_SET';
@@ -754,8 +862,17 @@ export class CanvasView {
       if (this.labels.some((l) => sections.includes(l.id) && intersects(l.rect, under))) continue;
       const selected = editor.selection.includes(id);
       const base = isComponent ? COMPONENT_ACCENT : '#8A8A8A';
-      ctx.fillStyle = selected ? (isComponent ? COMPONENT_ACCENT : ACCENT) : editor.hover === id ? (isComponent ? COMPONENT_ACCENT : '#333') : base;
+      const selectedColor = isComponent ? (dark ? '#D3AEFF' : '#6D28BA') : (dark ? '#B9C1FF' : '#3946B8');
+      ctx.fillStyle = selected ? selectedColor : editor.hover === id ? (isComponent ? COMPONENT_ACCENT : '#333') : base;
       ctx.globalAlpha = isComponent && !selected && editor.hover !== id ? 0.85 : 1;
+      if (selected) {
+        ctx.save();
+        ctx.strokeStyle = dark ? '#202020' : '#FCFCFC';
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(text, p.x, p.y - 4);
+        ctx.restore();
+      }
       ctx.fillText(text, p.x, p.y - 4);
       ctx.globalAlpha = 1;
       this.labels.push({ id, rect: { x: p.x, y: p.y - 18, width: w, height: 16 } });
@@ -793,11 +910,11 @@ export class CanvasView {
           const badge = ellipsize(ctx, `◐ ${names}`, room - 8);
           const bw = ctx.measureText(badge).width + 8;
           const bx = p.x + w + 6;
-          ctx.fillStyle = 'rgba(79, 91, 213, 0.12)';
+          ctx.fillStyle = selected ? (dark ? '#262945' : '#ECEEFB') : 'rgba(79, 91, 213, 0.12)';
           ctx.beginPath();
           ctx.roundRect(bx, p.y - 17, bw, 14, 3);
           ctx.fill();
-          ctx.fillStyle = ACCENT;
+          ctx.fillStyle = selected ? selectedColor : ACCENT;
           ctx.fillText(badge, bx + 4, p.y - 4.5);
         }
       }
@@ -822,7 +939,6 @@ export class CanvasView {
       ctx.setLineDash([]);
     }
 
-    this.drawReadingMarks();
 
     // Selection outlines, handles and size label.
     const selection = editor.topLevelSelection();
@@ -873,6 +989,9 @@ export class CanvasView {
       this.drawTextEditing();
     }
 
+    const harmonyLayer = this.harmony.layer;
+    if (harmonyLayer && d.store.isAlive(harmonyLayer)) this.strokePolygon(this.nodeCorners(harmonyLayer), ACCENT, 1.5);
+
     this.drawVectorEdit();
 
     // Prototype tab: connections, the "+" handle and a connection being dragged (FR-PRT-001).
@@ -905,7 +1024,9 @@ export class CanvasView {
       ctx.fillStyle = 'rgba(79, 91, 213, 0.08)';
       ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
       ctx.strokeStyle = ACCENT;
+      if (this.mode.kind === 'marquee' && this.mode.contained) ctx.setLineDash([4, 3]);
       ctx.strokeRect(a.x + 0.5, a.y + 0.5, b.x - a.x, b.y - a.y);
+      ctx.setLineDash([]);
     }
 
     // Equal gaps, distances, a guide being dragged out of a ruler, the rulers, the loupe.
@@ -1008,7 +1129,7 @@ export class CanvasView {
   private applyVision(): void {
     const v = this.editor.view.vision;
     const filter = visionFilter(v);
-    for (const c of [this.canvas, this.tiles?.canvas]) if (c) c.style.filter = filter;
+    for (const c of [this.canvas, this.contentCanvas, this.tiles?.canvas]) if (c) c.style.filter = filter;
     this.visionBar?.remove();
     this.visionBar = null;
     if (v === 'normal') return;
@@ -1024,35 +1145,6 @@ export class CanvasView {
       h('button', { class: 'vector-bar-tool', type: 'button', title: tr('Обычные цвета'), onclick: () => this.editor.setView({ vision: 'normal' }) }, tr('Готово')),
     );
     this.element.append(this.visionBar);
-  }
-
-  /** Numbers in screen-reader order over the layers the accessibility panel shows (FEAT-222). */
-  private drawReadingMarks(): void {
-    const editor = this.editor;
-    const ids = editor.readingMarks.filter((id) => editor.doc.store.isAlive(id) && editor.doc.pageOf(id) === editor.pageId);
-    if (!ids.length) return;
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ids.forEach((id, i) => {
-      const b = editor.scene.bounds(id);
-      const a = this.screenPoint({ x: b.x, y: b.y });
-      const c = this.screenPoint({ x: b.x + b.width, y: b.y + b.height });
-      ctx.strokeStyle = 'rgba(79, 91, 213, 0.55)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(Math.round(a.x) + 0.5, Math.round(a.y) + 0.5, Math.round(c.x - a.x), Math.round(c.y - a.y));
-      const label = String(i + 1);
-      const r = label.length > 1 ? 10 : 9;
-      ctx.fillStyle = '#4F5BD5';
-      ctx.beginPath();
-      ctx.arc(a.x, a.y, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fff';
-      ctx.fillText(label, a.x, a.y + 0.5);
-    });
-    ctx.restore();
   }
 
   private updateBuilderBar(): void {
@@ -1096,7 +1188,7 @@ export class CanvasView {
     const d = this.editor.doc;
     let under: Color | null = null;
     for (let id: NodeId | null = parent; id && !under; id = d.parent(id)) {
-      if (id === this.editor.pageId) under = shownPageBackground(d.get(id, 'backgroundColor'));
+      if (id === this.editor.pageId) under = shownPageBackground(d.get(id, 'backgroundColor'), isSlides(d));
       else {
         const fill = d.get(id, 'fills').findLast((f) => f.visible && f.type === 'SOLID');
         if (fill && fill.type === 'SOLID' && fill.opacity * fill.color.a > 0.5) under = fill.color;
@@ -1759,7 +1851,7 @@ export class CanvasView {
     const y = Math.round(p.y * this.dpr) - half;
     let pixels: ImageData;
     try {
-      pixels = this.ctx.getImageData(x, y, n, n);
+      pixels = this.contentCtx.getImageData(x, y, n, n);
     } catch {
       return null;
     }
@@ -1796,11 +1888,15 @@ export class CanvasView {
     return ACCENT;
   }
 
-  private strokePolygon(points: Point[], color: string, width: number): void {
+  private strokePolygon(points: Point[], color: string, width: number, fill?: string): void {
     const ctx = this.ctx;
     ctx.beginPath();
     points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
     ctx.closePath();
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
     ctx.strokeStyle = color;
     ctx.lineWidth = width;
     ctx.stroke();
@@ -2219,7 +2315,7 @@ export class CanvasView {
   }
 
   /** Perspective corners being edited (mockups), on the screen; null — not editing. */
-  private warpHandles(): { id: NodeId; points: Point[]; m: Matrix; w: number; h: number } | null {
+  private warpHandles(): { id: NodeId; points: Point[]; m: Matrix; w: number; h: number; thickness: Extract<WarpTarget, { corner: 'thickness' }> | null } | null {
     const editor = this.editor;
     const id = editor.warpEdit;
     if (!id || editor.tool !== 'select' || editor.editingText || editor.vectorEdit || !editor.doc.store.isAlive(id)) return null;
@@ -2228,7 +2324,39 @@ export class CanvasView {
     const w = editor.doc.get(id, 'width');
     const h = editor.doc.get(id, 'height');
     const m = editor.scene.world(id);
-    return { id, points: warp.corners.map((c) => this.screenPoint(apply(m, { x: c.x * w, y: c.y * h }))), m, w, h };
+    const toScreen = (c: Point) => this.screenPoint(apply(m, { x: c.x * w, y: c.y * h }));
+    const points = warp.corners.map(toScreen);
+    const extrudable = canExtrude(editor.doc.type(id)) && editor.canTransform(id) && w > 0 && h > 0;
+    const back = extrudable ? extrusionBack({ ...warp, thickness: 100 }) : null;
+    const t = Math.max(0, Math.min(100, warp.thickness ?? 0)) / 100;
+    const ruler = (anchor: Point, axis: Point): Extract<WarpTarget, { corner: 'thickness' }> =>
+      ({ corner: 'thickness', point: { x: anchor.x + axis.x * t, y: anchor.y + axis.y * t }, anchor, axis });
+    let thickness: Extract<WarpTarget, { corner: 'thickness' }> | null = null;
+    if (back) {
+      const center = points.reduce((sum, p) => ({ x: sum.x + p.x / 4, y: sum.y + p.y / 4 }), { x: 0, y: 0 });
+      let best = 0;
+      back.map(toScreen).forEach((p, i) => {
+        const origin = points[i]!;
+        const dx = p.x - origin.x, dy = p.y - origin.y;
+        const length = Math.hypot(dx, dy);
+        const outward = dx * (origin.x - center.x) + dy * (origin.y - center.y);
+        if (length < 4 || outward <= best) return;
+        best = outward;
+        const track = Math.max(length, 36);
+        const axis = { x: dx / length * track, y: dy / length * track };
+        const anchor = { x: origin.x + dx / length * 16, y: origin.y + dy / length * 16 };
+        thickness = ruler(anchor, axis);
+      });
+    }
+    if (!thickness && extrudable) {
+      const corner = points.reduce((right, p) => p.x > right.x ? p : right);
+      thickness = ruler({ x: corner.x + 16, y: corner.y }, { x: 58, y: 0 });
+    }
+    const mode = this.mode;
+    if (mode.kind === 'warp' && mode.id === id && mode.target.corner === 'thickness') {
+      thickness = ruler(mode.target.anchor, mode.target.axis);
+    }
+    return { id, points, m, w, h, thickness };
   }
 
   /** The warped outline and its four corners, round as in mockup tools. */
@@ -2248,17 +2376,34 @@ export class CanvasView {
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
+    if (handles.thickness) {
+      const { anchor, axis, point } = handles.thickness;
+      const offset = 16 / Math.hypot(axis.x, axis.y);
+      ctx.beginPath();
+      ctx.moveTo(anchor.x - axis.x * offset, anchor.y - axis.y * offset);
+      ctx.lineTo(point.x, point.y);
+      ctx.stroke();
+      this.strokePolygon([
+        { x: point.x, y: point.y - 6 }, { x: point.x + 6, y: point.y },
+        { x: point.x, y: point.y + 6 }, { x: point.x - 6, y: point.y },
+      ], accent, 1.5, '#FFFFFF');
+      if (this.mode.kind === 'warp' && this.mode.target.corner === 'thickness') {
+        this.drawTag({ x: point.x + 12, y: point.y - 12 }, `${warp.type === 'PERSPECTIVE' ? warp.thickness ?? 0 : 0}%`, accent);
+      }
+    }
   }
 
-  private warpHandleAt(screen: Point): { id: NodeId; corner: number } | null {
+  private warpHandleAt(screen: Point): (WarpTarget & { id: NodeId }) | null {
     const handles = this.warpHandles();
     if (!handles) return null;
-    let best: { id: NodeId; corner: number } | null = null;
+    const thickness = handles.thickness;
+    if (thickness && Math.hypot(screen.x - thickness.point.x, screen.y - thickness.point.y) <= 10) return { id: handles.id, ...thickness };
+    let best: (WarpTarget & { id: NodeId }) | null = null;
     let bestDistance = WARP_HANDLE / 2 + 4;
     handles.points.forEach((p, corner) => {
       const distance = Math.hypot(screen.x - p.x, screen.y - p.y);
       if (distance <= bestDistance) {
-        best = { id: handles.id, corner };
+        best = { id: handles.id, corner, point: p };
         bestDistance = distance;
       }
     });
@@ -2266,28 +2411,42 @@ export class CanvasView {
   }
 
   /** Drags a perspective corner; it clicks into the box's own corners and edges' ends nearby. */
-  private updateWarp(world: Point, screen: Point): void {
+  private updateWarp(screen: Point): void {
     const mode = this.mode;
     if (mode.kind !== 'warp') return;
     const d = this.editor.doc;
     const warp = d.get(mode.id, 'warp');
     if (warp?.type !== 'PERSPECTIVE') return;
+    const target = mode.target;
+    if (target.corner === 'thickness') {
+      const x = screen.x + mode.offset.x - target.anchor.x;
+      const y = screen.y + mode.offset.y - target.anchor.y;
+      const { x: dx, y: dy } = target.axis;
+      const thickness = Math.max(0, Math.min(100, Math.round(100 * (x * dx + y * dy) / (dx * dx + dy * dy))));
+      if (thickness === (warp.thickness ?? 0)) return;
+      const updated = perspectiveThickness(warp, thickness);
+      if (updated) mode.gesture.update((tx) => tx.set(mode.id, 'warp', updated));
+      return;
+    }
     const m = this.editor.scene.world(mode.id);
     const inv = invert(m);
     if (!inv) return;
     const w = d.get(mode.id, 'width');
     const h = d.get(mode.id, 'height');
     if (w <= 0 || h <= 0) return;
-    const local = apply(inv, world);
+    const position = { x: screen.x + mode.offset.x, y: screen.y + mode.offset.y };
+    const local = apply(inv, this.editor.viewport.screenToWorld(position));
     let corner = { x: local.x / w, y: local.y / h };
-    const home = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }][mode.corner]!;
+    const home = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }][target.corner]!;
     const homeScreen = this.screenPoint(apply(m, { x: home.x * w, y: home.y * h }));
-    if (Math.hypot(screen.x - homeScreen.x, screen.y - homeScreen.y) <= 6) corner = { ...home };
+    if (Math.hypot(position.x - homeScreen.x, position.y - homeScreen.y) <= 6) corner = { ...home };
     const corners = warp.corners.map((c) => ({ ...c })) as typeof warp.corners;
-    corners[mode.corner] = { x: Math.round(corner.x * 10000) / 10000, y: Math.round(corner.y * 10000) / 10000 };
+    corners[target.corner] = { x: Math.round(corner.x * 10000) / 10000, y: Math.round(corner.y * 10000) / 10000 };
     // A corner dragged across the others would turn the picture inside out: it stops at the last good place.
     if (!isConvexQuad(corners)) return;
-    mode.gesture.update((tx) => tx.set(mode.id, 'warp', { ...warp, corners }));
+    const updated = withPerspectiveCorners(warp, corners);
+    if (!updated) return;
+    mode.gesture.update((tx) => tx.set(mode.id, 'warp', updated));
     this.request();
   }
 
@@ -2383,7 +2542,21 @@ export class CanvasView {
     if (!h) return null;
     const knob = this.rotateHandle();
     if (knob && Math.hypot(screen.x - knob.p.x, screen.y - knob.p.y) <= ROTATE_KNOB + 4) return { dir: { hx: 0, hy: -1 }, rotate: true };
+    // A box flatter than the two grab zones is one line. The top edge is checked
+    // first, so a drag meant to move the text collapses its height to nothing.
+    const span = (axis: 'x' | 'y') => {
+      let min = Infinity;
+      let max = -Infinity;
+      for (const p of h.corners) {
+        min = Math.min(min, p[axis]);
+        max = Math.max(max, p[axis]);
+      }
+      return max - min;
+    };
+    const flatEdge = (dir: HandleDir) =>
+      (span('y') <= EDGE_GRAB * 2 && dir.hy !== 0 && dir.hx === 0) || (span('x') <= EDGE_GRAB * 2 && dir.hx !== 0 && dir.hy === 0);
     for (const { dir, p } of h.points) {
+      if (flatEdge(dir)) continue;
       if (Math.abs(screen.x - p.x) <= HANDLE && Math.abs(screen.y - p.y) <= HANDLE) return { dir, rotate: false };
     }
     // Anywhere along an edge, as in Figma: the whole edge resizes, not only its middle handle (BUG-108).
@@ -2395,7 +2568,10 @@ export class CanvasView {
         [bl, br, { hx: 0, hy: 1 }],
         [tl, bl, { hx: -1, hy: 0 }],
       ];
-      for (const [a, b, dir] of edges) if (distanceToSegment(screen, a, b) <= EDGE_GRAB) return { dir, rotate: false };
+      for (const [a, b, dir] of edges) {
+        if (flatEdge(dir)) continue;
+        if (distanceToSegment(screen, a, b) <= EDGE_GRAB) return { dir, rotate: false };
+      }
     }
     // Rotation zone just outside the corners (single selection only).
     if (this.editor.topLevelSelection().length === 1) {
@@ -2508,8 +2684,10 @@ export class CanvasView {
     const hovered = editor.hover === id;
     // The pill takes the section's own fill, so a coloured section has a matching title.
     const fill = d.get(id, 'fills').find((f) => f.visible && f.type === 'SOLID');
-    const bg = selected ? ACCENT : fill && fill.type === 'SOLID' ? sectionPillColor(fill.color) : '#E6E6E6';
-    ctx.fillStyle = bg;
+    const pill = selected
+      ? { background: ACCENT, foreground: '#FFFFFF' }
+      : fill?.type === 'SOLID' ? sectionPillColors(fill.color) : { background: '#E6E6E6', foreground: '#1E1E1E' };
+    ctx.fillStyle = pill.background;
     ctx.beginPath();
     ctx.roundRect(x, y, w, 22, 5);
     ctx.fill();
@@ -2518,7 +2696,7 @@ export class CanvasView {
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
-    ctx.fillStyle = selected ? '#FFFFFF' : '#1E1E1E';
+    ctx.fillStyle = pill.foreground;
     ctx.fillText(text, x + 8, y + 11.5);
     // Work status badge next to the title (FR-CNV-071).
     let total = w;
@@ -2649,6 +2827,7 @@ export class CanvasView {
   }
 
   private onPointerDown(e: PointerEvent): void {
+    this.narrowedOnClick = null;
     const editor = this.editor;
     const screen = this.local(e);
     const world = editor.viewport.screenToWorld(screen);
@@ -2681,6 +2860,10 @@ export class CanvasView {
       editor.stopTextEditing();
     }
     this.focus();
+    if (e.button === 0 && !this.spaceDown && editor.tool === 'color-harmony') {
+      this.harmony.hover(screen, true);
+      return;
+    }
     this.canvas.setPointerCapture(e.pointerId);
 
     if (e.button === 1 || (e.button === 0 && (this.spaceDown || editor.tool === 'hand'))) {
@@ -2741,6 +2924,21 @@ export class CanvasView {
       return;
     }
 
+    const deep = this.modKey(e);
+    const extend = e.shiftKey || deep;
+    const top = editor.tool === 'select'
+      ? editor.pickable(editor.scene.hitTest(world, { tolerance: 3 / editor.viewport.zoom }))[0]
+      : undefined;
+    if (deep && top && editor.selection.length > 1) {
+      // A marquee can select a container as a unit. Remove that unit when clicking
+      // its contents, even where a spacing handle overlays the layer.
+      const clicked = [top, ...editor.doc.store.ancestors(top)].find((id) => editor.selection.includes(id));
+      if (clicked && !editor.isTableCell(clicked) && !this.handleAt(screen)) {
+        this.mode = { kind: 'pending-move', start: world, screen, clicked, wasSelected: true, alt: e.altKey, toggle: true };
+        return;
+      }
+    }
+
     if (editor.tool === 'select') {
       // The "+" handle on the Prototype tab sits over the right resize handle and wins.
       const connect = this.overConnectHandle(screen);
@@ -2796,7 +2994,14 @@ export class CanvasView {
       }
       const warpCorner = this.warpHandleAt(screen);
       if (warpCorner) {
-        this.mode = { kind: 'warp', gesture: editor.beginGesture(tr('Перспектива')), id: warpCorner.id, corner: warpCorner.corner };
+        this.mode = {
+          kind: 'warp',
+          gesture: editor.beginGesture(warpCorner.corner === 'thickness' ? tr('Толщина 3D') : tr('Перспектива')),
+          id: warpCorner.id,
+          target: warpCorner,
+          offset: { x: warpCorner.point.x - screen.x, y: warpCorner.point.y - screen.y },
+        };
+        this.canvas.style.cursor = 'grabbing';
         return;
       }
       const gradient = this.gradientHandleAt(screen);
@@ -2824,21 +3029,21 @@ export class CanvasView {
       }
       const label = this.labelAt(screen);
       if (label) {
-        const deferToggle = e.shiftKey && editor.selection.includes(label);
-        if (e.shiftKey && !deferToggle) editor.toggleSelection(label);
-        else if (!editor.selection.includes(label)) editor.setSelection([label]);
-        this.mode = { kind: 'pending-move', start: world, screen, clicked: label, wasSelected: true, alt: e.altKey, toggle: deferToggle };
+        const wasSelected = editor.selection.includes(label);
+        const deferToggle = extend && wasSelected;
+        if (extend && !deferToggle) editor.toggleSelection(label);
+        else if (!wasSelected) editor.setSelection([label]);
+        this.mode = { kind: 'pending-move', start: world, screen, clicked: label, wasSelected, alt: e.altKey, toggle: deferToggle };
         return;
       }
-      const hits = editor.pickable(editor.scene.hitTest(world, { tolerance: 3 / editor.viewport.zoom }));
-      const top = hits[0];
+      const slop = e.pointerType === 'touch' ? 8 : 2;
       if (this.pressTableCell(top ?? null, world, e)) return;
       // Pressing anywhere inside the selection box drags the whole selection, as in Figma:
       // on a gap between grouped shapes, on a child or on a shape showing through (BUG-020).
       // A click without dragging then selects what is under the cursor (or clears the selection).
-      // An empty place while inside a group or a frame: one level up per click (user's decision, 26 October).
-      const up = !e.shiftKey && !this.modKey(e) ? this.levelUp(top ?? null) : null;
-      if (!e.shiftKey && !this.modKey(e) && editor.selection.length > 0 && editor.topLevelSelection().every((id) => editor.canTransform(id))) {
+      // Inside a container, its empty area selects that container. Outside all containers, a click clears the selection.
+      const up = top && !extend ? this.levelUp(top) : null;
+      if (!extend && editor.selection.length > 0 && editor.topLevelSelection().every((id) => editor.canTransform(id))) {
         const box = this.handles();
         const over = top ? editor.selectableFor(top, false) : null;
         // On a board another object lying over the selection (a stamp on a sticky, a sticky in a section)
@@ -2861,48 +3066,44 @@ export class CanvasView {
         }
       }
       if (up) {
-        // A click goes one level up; dragging from the empty place draws a marquee over the layers
-        // of the frame pressed (the page's, outside everything), not moves the parent (BUG-138).
-        const pressed = top ? editor.selectableFor(top, false) : null;
-        this.mode = { kind: 'marquee', start: world, container: pressed ?? this.marqueeContainer(world), base: [], clicked: up, moved: false };
+        this.mode = { kind: 'marquee', start: world, container: up, base: [], clicked: up, moved: false, slop };
         return;
       }
       if (top) {
-        const target = editor.selectableFor(top, this.modKey(e));
+        const target = editor.selectableFor(top, deep);
         // The empty part of an artboard holding layers is canvas to the pointer, as in Figma (BUG-104):
         // a press there starts a marquee over its layers; with Mod the marquee takes nested layers
-        // and a click without dragging selects the frame itself.
-        const emptyFrame = !editor.isBoardFile() && target === top && editor.doc.children(top).length > 0 && !editor.selection.includes(top) && (this.modKey(e) ? isFrameLike(editor.doc.type(top)) : editor.isArtboard(top));
+        // and a click without dragging selects the frame.
+        const emptyFrame = !editor.isBoardFile() && target === top && editor.doc.children(top).length > 0 && !editor.selection.includes(top) && (deep ? isFrameLike(editor.doc.type(top)) : editor.isArtboard(top));
         if (emptyFrame && !e.shiftKey) {
-          editor.setSelection([]);
-          this.mode = { kind: 'marquee', start: world, container: top, base: [], clicked: this.modKey(e) ? top : null, moved: false, deep: this.modKey(e) };
+          this.mode = { kind: 'marquee', start: world, container: top, base: deep ? [...editor.selection] : [], clicked: top, moved: false, slop, deep };
           return;
         }
         // Pressing inside an already selected object drags that object; a click without
         // dragging then selects the layer under the cursor (BUG-002).
-        const selectedAncestor = !e.shiftKey && !editor.selection.includes(target) ? [top, ...editor.doc.store.ancestors(top)].find((id) => editor.selection.includes(id)) : undefined;
+        const selectedAncestor = !extend && !editor.selection.includes(target) ? [top, ...editor.doc.store.ancestors(top)].find((id) => editor.selection.includes(id)) : undefined;
         if (selectedAncestor) {
           this.mode = { kind: 'pending-move', start: world, screen, clicked: selectedAncestor, wasSelected: true, alt: e.altKey, narrowTo: target };
           return;
         }
         const wasSelected = editor.selection.includes(target);
-        // Shift on a selected object: deselect on release only if it was not dragged, so Shift+drag works.
-        if (e.shiftKey && wasSelected) {
+        // Deselect on release only if the selected layer was not dragged.
+        if (extend && wasSelected) {
           this.mode = { kind: 'pending-move', start: world, screen, clicked: target, wasSelected, alt: e.altKey, toggle: true };
           return;
         }
-        if (e.shiftKey) editor.toggleSelection(target);
+        if (extend) editor.toggleSelection(target);
         else if (!wasSelected) editor.setSelection([target]);
         if (editor.selection.includes(target)) {
           this.mode = { kind: 'pending-move', start: world, screen, clicked: target, wasSelected, alt: e.altKey };
         }
         return;
       }
-      const base = e.shiftKey ? [...editor.selection] : [];
-      if (!e.shiftKey) editor.setSelection([]);
+      const base = extend ? [...editor.selection] : [];
+      if (!extend) editor.setSelection([]);
       // A locked object on a board: dragging over it draws a marquee, a click selects it (to unlock it).
-      const locked = editor.isBoardFile() && !this.modKey(e) ? lockedAt(editor, world) : null;
-      this.mode = { kind: 'marquee', start: world, container: this.marqueeContainer(world), base, clicked: locked, moved: false };
+      const locked = editor.isBoardFile() && !deep ? lockedAt(editor, world) : null;
+      this.mode = { kind: 'marquee', start: world, container: this.marqueeContainer(world), base, clicked: locked, moved: false, slop, exitFocus: !extend && !locked && editor.focusFrame !== null };
       return;
     }
 
@@ -2931,6 +3132,12 @@ export class CanvasView {
         this.annotate.pointerMove(world);
         return;
       case 'idle': {
+        if (editor.tool === 'color-harmony') {
+          this.canvas.style.cursor = 'crosshair';
+          this.harmony.hover(screen);
+          this.request(false);
+          return;
+        }
         if (editor.shapeBuilder) {
           const cell = this.builderCellAt(world);
           if (cell !== this.builderHover) {
@@ -3024,6 +3231,11 @@ export class CanvasView {
           this.canvas.style.cursor = 'crosshair';
           return;
         }
+        if (this.warpHandleAt(screen)) {
+          this.canvas.style.cursor = 'grab';
+          editor.setHover(null);
+          return;
+        }
         const gradientPart = this.gradientHandleAt(screen);
         if (gradientPart) {
           this.canvas.style.cursor = gradientPart.part === 'line' ? 'copy' : 'move';
@@ -3071,13 +3283,16 @@ export class CanvasView {
         editor.requestViewport();
         return;
       case 'pending-move':
-        if (Math.hypot(screen.x - mode.screen.x, screen.y - mode.screen.y) > DRAG_THRESHOLD) this.startMove(mode.start, mode.alt);
+        if (Math.hypot(screen.x - mode.screen.x, screen.y - mode.screen.y) > DRAG_THRESHOLD) {
+          this.startMove(mode.start, mode.alt);
+          this.updateMove(world, e);
+        }
         return;
       case 'move':
         this.updateMove(world, e);
         return;
       case 'marquee':
-        this.updateMarquee(world);
+        this.updateMarquee(world, e.altKey);
         return;
       case 'resize':
         this.updateResize(world, e);
@@ -3089,7 +3304,7 @@ export class CanvasView {
         this.updateRadius(world, e, screen);
         return;
       case 'warp':
-        this.updateWarp(world, screen);
+        this.updateWarp(screen);
         return;
       case 'arc':
         this.updateArc(world, e, screen);
@@ -3227,6 +3442,8 @@ export class CanvasView {
   private onPointerUp(e: PointerEvent): void {
     const editor = this.editor;
     const mode = this.mode;
+    if (mode.kind === 'marquee' && mode.moved) this.updateMarquee(editor.viewport.screenToWorld(this.local(e)), e.altKey);
+    if (mode.kind === 'warp' && mode.target.corner === 'thickness') this.updateWarp(this.local(e));
     if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
     this.mode = { kind: 'idle' };
     editor.spacing = [];
@@ -3259,7 +3476,11 @@ export class CanvasView {
       case 'pending-move':
         // A plain click on an already-selected object narrows the selection to it.
         if (mode.toggle) editor.toggleSelection(mode.clicked);
-        else if (mode.narrowTo) editor.setSelection([mode.narrowTo]);
+        else if (mode.narrowTo) {
+          const parent = editor.selection.length === 1 ? editor.selection[0] : undefined;
+          if (parent && editor.doc.store.ancestors(mode.narrowTo).includes(parent)) this.narrowedOnClick = mode.narrowTo;
+          editor.setSelection([mode.narrowTo]);
+        }
         else if (mode.clearOnClick) editor.setSelection([]);
         else if (mode.wasSelected && !e.shiftKey && editor.selection.length > 1) editor.setSelection([mode.clicked]);
         break;
@@ -3357,7 +3578,11 @@ export class CanvasView {
         }
         break;
       case 'marquee':
-        if (!mode.moved && mode.clicked) editor.setSelection([mode.clicked]);
+        if (!mode.moved) {
+          if (mode.clicked && mode.deep) editor.toggleSelection(mode.clicked);
+          else if (mode.clicked) editor.setSelection([mode.clicked]);
+          else if (mode.exitFocus) editor.setFocus(null, false);
+        }
         break;
       case 'create':
         this.finishCreate(mode);
@@ -3410,7 +3635,7 @@ export class CanvasView {
       // A link card opens its page, for viewers too.
       const link = object ? linkOfCard(editor, object) : null;
       if (link) {
-        openLink(link);
+        openBoardLink(link);
         return;
       }
       if (object && !editor.doc.readOnly && !editor.editingText) {
@@ -3444,8 +3669,11 @@ export class CanvasView {
     const top = editor.pickable(editor.scene.hitTest(world, { tolerance: 3 / editor.viewport.zoom }))[0];
     if (!top) return;
     if (editor.editingText) return;
-    const target = editor.selectableFor(top, false);
-    const textId = editor.doc.type(target) === 'TEXT' ? target : target === editor.selection[0] && editor.doc.type(top) === 'TEXT' ? top : null;
+    // The second pointer-up can already have entered the selected container.
+    // Keep that level when the browser subsequently dispatches dblclick.
+    const target = this.narrowedOnClick ?? editor.selectableFor(top, false);
+    const textId = editor.doc.type(target) === 'TEXT' ? target
+      : !this.narrowedOnClick && target === editor.selection[0] && editor.doc.type(top) === 'TEXT' ? top : null;
     if (textId) {
       if (!editor.canTransform(textId) && !editor.isInstanceLayer(textId)) return;
       editor.startTextEditing(textId);
@@ -3496,7 +3724,7 @@ export class CanvasView {
     const editor = this.editor;
     const screen = this.local(e);
     // A slide on show, whole in view: scrolling turns slides, as in a presentation app (FEAT-165).
-    if (editor.slideStage && !e.ctrlKey && !e.metaKey && editor.stageFitted()) {
+    if (editor.slideStage && !e.ctrlKey && !e.metaKey && editor.stageFitted(true)) {
       this.flipBy(e.deltaY * (e.deltaMode === 1 ? 16 : 1));
       return;
     }
@@ -3721,6 +3949,25 @@ export class CanvasView {
     return { x: at.x - now.x, y: at.y - now.y };
   }
 
+  /** Wait until a later frame before preparing a drag texture. */
+  private scheduleMoveLift(move: Extract<Mode, { kind: 'move' }>): void {
+    move.liftPending = false;
+    const { doc, pageId } = this.editor;
+    const prepare = () => {
+      if (this.mode !== move || this.editor.doc !== doc || this.editor.pageId !== pageId ||
+        (this.tiles?.canvas.hidden && !move.largeCanvasPreview) || move.ids.some((id) => !doc.store.isAlive(id))) return;
+      const previewWasVisible = move.largeCanvasPreview;
+      this.lift(move.ids);
+      move.largeCanvasPreview = false;
+      if (this.lifted || previewWasVisible) this.requestContentFrame();
+    };
+    requestAnimationFrame(() => {
+      if (this.mode !== move) return;
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(prepare);
+      else setTimeout(prepare, 0);
+    });
+  }
+
   private startMove(start: Point, alt: boolean): void {
     const editor = this.editor;
     let ids = editor.topLevelSelection().filter((id) => editor.canTransform(id));
@@ -3740,8 +3987,29 @@ export class CanvasView {
     const origins = new Map<NodeId, Point>();
     for (const id of ids) origins.set(id, editor.worldOrigin(id));
     const startBounds = editor.selectionBounds()!;
-    this.mode = { kind: 'move', start, gesture, ids, origins, startBounds, targets: collectTargets(editor, ids), axis: null, shift: { x: 0, y: 0 } };
-    this.lift(ids);
+    const inFlow = ids.some((id) => editor.inAutoLayout(id));
+    const canLift = this.tiles?.usable && this.liftable(ids);
+    const d = editor.doc;
+    const canvasPreview = !!this.tiles?.usable && !inFlow && !canLift && ids.some((id) =>
+      [...d.store.ancestors(id)].some((parent) => d.get(parent, 'clipsContent')),
+    );
+    const { width, height } = editor.screenSize;
+    const view = editor.viewport.visibleRect(width, height);
+    const visibleWidth = Math.min(startBounds.x + startBounds.width, view.x + view.width) - Math.max(startBounds.x, view.x);
+    const visibleHeight = Math.min(startBounds.y + startBounds.height, view.y + view.height) - Math.max(startBounds.y, view.y);
+    // A large move can invalidate many tiles before its drag texture exists.
+    // Draw it directly while the full view fits the frame budget.
+    const largeCanvasPreview = !!canLift && !inFlow && visibleWidth > 0 && visibleHeight > 0 &&
+      visibleWidth * visibleHeight >= view.width * view.height * DRAG_PREVIEW_VIEWPORT_SHARE;
+    this.dropLift();
+    this.appearing = null;
+    this.mode = {
+      kind: 'move', start, gesture, ids, origins, startBounds, targets: collectTargets(editor, ids),
+      axis: null, shift: { x: 0, y: 0 }, canvasPreview, largeCanvasPreview, slowPreviewFrames: 0, liftPending: !!canLift && !inFlow,
+    };
+    // In-flow items need a separate picture to follow the pointer while their
+    // layout position remains fixed.
+    if (inFlow && canLift) this.lift(ids);
   }
 
   private updateMove(world: Point, e: PointerEvent): void {
@@ -3860,43 +4128,40 @@ export class CanvasView {
   }
 
   /**
-   * Where a click on an empty place goes while the selection is inside a group or a
-   * frame: its parent (one level up per click). Empty — nothing under the cursor, or only
-   * a container the selection is already inside. Null — not the case (a layer of its own
-   * is under the cursor, the selection is on the page, several parents, a board).
+   * An empty area of an ancestor selects that ancestor in one click.
    */
-  private levelUp(top: NodeId | null): NodeId | null {
+  private levelUp(top: NodeId): NodeId | null {
     const editor = this.editor;
     const d = editor.doc;
     if (editor.isBoardFile()) return null;
     const sel = editor.topLevelSelection().filter((id) => d.store.isAlive(id));
     if (sel.length === 0) return null;
-    const parents = new Set(sel.map((id) => d.parent(id)));
-    if (parents.size !== 1) return null;
-    const parent = [...parents][0]!;
-    if (!parent || d.type(parent) === 'PAGE' || !d.store.isAlive(parent) || editor.isPinned(parent)) return null;
-    const target = top ? editor.selectableFor(top, false) : null;
-    if (target && (sel.includes(target) || !d.store.ancestors(sel[0]!).includes(target))) return null;
-    return parent;
+    const target = editor.selectableFor(top, false);
+    if (editor.isPinned(target) || !sel.every((id) => d.store.ancestors(id).includes(target))) return null;
+    return target;
   }
 
-  /** The marquee takes every layer it touches, as in Figma; with Mod (deep) the innermost layers inside frames and groups. */
-  private updateMarquee(world: Point): void {
+  /** Alt limits selection to enclosed layers. Mod descends into frames and groups. */
+  private updateMarquee(world: Point, contained: boolean): void {
     const mode = this.mode;
     if (mode.kind !== 'marquee') return;
     const editor = this.editor;
     const d = editor.doc;
     const r = rectFromPoints(mode.start, world);
-    if (r.width * editor.viewport.zoom < 2 && r.height * editor.viewport.zoom < 2) return;
+    if (!mode.moved && Math.max(r.width, r.height) * editor.viewport.zoom < (mode.slop ?? 2)) return;
     mode.moved = true;
+    mode.contained = contained;
     editor.marquee = r;
-    const touched = (id: NodeId) => d.get(id, 'visible') && !d.get(id, 'locked') && intersects(r, editor.scene.bounds(id));
     const inside: NodeId[] = [];
     const collect = (parent: NodeId) => {
       for (const id of d.children(parent)) {
-        if (!touched(id)) continue;
-        if (mode.deep && editor.isContainer(id) && d.children(id).length > 0 && d.type(id) !== 'INSTANCE') collect(id);
-        else inside.push(id);
+        if (!d.get(id, 'visible') || d.get(id, 'locked')) continue;
+        const bounds = editor.scene.bounds(id);
+        if (!intersects(r, bounds)) continue;
+        const enclosed = !contained || containsRect(r, bounds);
+        // A partly enclosed container can still contain layers that are fully enclosed.
+        if ((mode.deep || !enclosed) && editor.isContainer(id) && d.children(id).length > 0 && d.type(id) !== 'INSTANCE') collect(id);
+        else if (enclosed) inside.push(id);
       }
     };
     collect(mode.container);
@@ -5112,6 +5377,7 @@ export class CanvasView {
 
   private caretOn = true;
   private lastPress: { time: number; p: Point; count: number } | null = null;
+  private narrowedOnClick: NodeId | null = null;
   private caretTimer: ReturnType<typeof setInterval> | null = null;
   /** Remembered x for Up/Down so the caret keeps its column. */
   private caretColumn: number | null = null;
@@ -5147,8 +5413,7 @@ export class CanvasView {
     const h = d.get(id, 'height');
     const autoWidth = d.get(id, 'textAutoResize') === 'WIDTH_AND_HEIGHT';
     const { layout } = this.editor.measurer.measure(textStyleOf(d, id), autoWidth ? null : w);
-    const valign = d.get(id, 'textAlignV');
-    const top = valign === 'CENTER' ? (h - layout.height) / 2 : valign === 'BOTTOM' ? h - layout.height : 0;
+    const top = textBlockTop(d.get(id, 'textAlignV'), h, layout.height);
     return { layout, top, w, h, align: d.get(id, 'textAlignH'), m: this.editor.scene.world(id) };
   }
 
@@ -5456,10 +5721,16 @@ const STATUS_COLORS: Record<Exclude<DevStatus, 'NONE'>, string> = {
 };
 
 /** A title pill a little darker than the section fill, opaque, so it reads over the content. */
-function sectionPillColor(c: Color): string {
-  const k = 0.9;
-  const ch = (v: number) => Math.round(Math.max(0, Math.min(1, (v * c.a + (1 - c.a)) * k)) * 255);
-  return `rgb(${ch(c.r)}, ${ch(c.g)}, ${ch(c.b)})`;
+function sectionPillColors(c: Color): { background: string; foreground: string } {
+  const ch = (v: number) => Math.round(Math.max(0, Math.min(1, (v * c.a + (1 - c.a)) * 0.9)) * 255);
+  const r = ch(c.r);
+  const g = ch(c.g);
+  const b = ch(c.b);
+  const bg = rgba(r / 255, g / 255, b / 255);
+  const dark = 30 / 255;
+  const foreground = contrast(bg, rgba(dark, dark, dark)) >= 4.5 ? '#1E1E1E'
+    : contrast(bg, rgba(1, 1, 1)) >= 4.5 ? '#FFFFFF' : '#000000';
+  return { background: `rgb(${r}, ${g}, ${b})`, foreground };
 }
 
 function fmt(v: number): string {

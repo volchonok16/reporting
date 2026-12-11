@@ -24,10 +24,9 @@ import { addBoardColor, codeOf, setCodeLang, TAPE_COLORS, TAPE_NAMES, INK_COLORS
 import { linesOf, sortIntoSections, sortOptions, textToStickies } from '../board-smart.ts';
 import { anyLocked, boardMenuItems, contentsHidden, setStickySize, STICKY_SIZES, stickySizeOf } from '../board-actions.ts';
 import { ContextMenu, type MenuItem } from './context-menu.ts';
-import { linkOfCard } from '../link-card.ts';
+import { linkOfCard, openBoardLink } from '../link-card.ts';
 import { alignCellsV, cellAlignV, cellTexts, fillCellsWith, styleCellTexts } from '../tables.ts';
 import { mergeActions, tableMenuItems } from './table-ui.ts';
-import { openLink } from '../text-links.ts';
 
 /** Board objects of one kind get their own bar (FEAT-083). */
 function boardBarKind(d: import('#core').Document, ids: readonly NodeId[]): string | null {
@@ -661,7 +660,7 @@ export class ContextBar {
         // A link card: its page, nothing of a frame's look (FEAT-160).
         const url = ids.length === 1 ? linkOfCard(e, ids[0]!) : null;
         if (!url) return [];
-        const b = this.button(tr('Открыть ссылку'), h('span', { class: 'cb-locked' }, icon('link', 14), ' ', tr('Открыть')), () => openLink(url));
+        const b = this.button(tr('Открыть ссылку'), h('span', { class: 'cb-locked' }, icon('link', 14), ' ', tr('Открыть')), () => openBoardLink(url));
         b.title = `${tr('Открыть ссылку')}: ${url}`;
         b.classList.add('cb-text');
         return [b];
@@ -716,6 +715,7 @@ export class ContextBar {
           this.dots(tr('Цвет раздела'), SECTION_HEXES, () => fillHex(first), (hex) => e.commit(tr('Цвет раздела'), (tx) => ids.forEach((id) => tx.update(id, { fills: [solid(color(hex))], fillStyleId: null }))), SECTION_NAMES, true),
           this.separator(),
           this.textButton(tr('Размер по содержимому'), this.run('board.fitSection')),
+          ...(!d.readOnly && ids.length === 1 ? [this.textButton(tr('В отдельную доску…'), this.run('board.extractSection'))] : []),
           eye,
         ];
       }
@@ -1114,9 +1114,11 @@ export class ContextBar {
       return;
     }
     if (parts.length) parts.push(this.separator());
-    const smart = this.button(tr('Умные действия'), sparkles(18), () => this.host.openSmart(), 'smart.open');
+    const smart = this.button(tr('Магия'), sparkles(18), () => this.host.openSmart(), 'smart.open');
     smart.classList.add('cb-smart');
-    const panel = this.button('', icon('panelRight', 16), () => {
+    const expandedPanel = icon('panelRight', 16);
+    const collapsedPanel = icon('chevronLeft', 16);
+    const panel = this.button('', expandedPanel, () => {
       this.host.toggleRight();
       this.sync();
     });
@@ -1127,6 +1129,9 @@ export class ContextBar {
       const label = hidden ? tr('Развернуть: все свойства справа') : tr('Свернуть правую панель');
       panel.title = label;
       panel.setAttribute('aria-label', label);
+      panel.setAttribute('aria-expanded', String(!hidden));
+      const glyph = hidden ? collapsedPanel : expandedPanel;
+      if (panel.firstElementChild !== glyph) panel.replaceChildren(glyph);
       panel.classList.toggle('on', !hidden);
     };
     parts.push(smart, panel);

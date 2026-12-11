@@ -8,7 +8,7 @@ import { play, setSoundsEnabled } from '../sounds.ts';
 import { changeLang, NUDGE_KEY, prefsChanged, prefsSignedIn, savedNudge } from '../prefs.ts';
 import { applyTheme, savedTheme, type ThemeChoice } from '../theme.ts';
 import { h, icon } from './dom.ts';
-import { checkOwnAi, clearOwnAi, keyInApp, needsReload, OWN_AI_PRESETS, ownAiDraft, saveOwnAi } from '../own-ai.ts';
+import { checkOwnAi, clearOwnAi, GIGACHAT_SCOPES, keyInApp, needsReload, OWN_AI_PRESETS, ownAiDraft, saveOwnAi, type GigaChatScope } from '../own-ai.ts';
 
 export const UI_SCALE_KEY = 'cs-ui-scale';
 export const DOCK_KEY = 'cs-dock-place';
@@ -90,6 +90,19 @@ function choice<T extends string | number>(name: string, label: string, options:
   return h('div', { class: 'settings-row' }, h('div', { class: 'settings-label' }, label), group);
 }
 
+function toggle(label: string, value: boolean, onChange: (value: boolean) => void): HTMLElement {
+  const input = h('input', { type: 'checkbox', role: 'switch', checked: value, 'aria-label': label });
+  input.addEventListener('change', () => onChange(input.checked));
+  return h('div', { class: 'settings-row' }, h('div', { class: 'settings-label' }, label),
+    h('label', { class: 'settings-switch' }, input, h('span', { 'aria-hidden': 'true' })));
+}
+
+function describe(row: HTMLElement, text: string): HTMLElement {
+  const note = h('p', { class: 'settings-note' }, text);
+  row.querySelector('.settings-label')?.append(note);
+  return row;
+}
+
 /** «Nudge amount» (as in Figma): the steps of an arrow and of Shift+arrow, applied at the next press. */
 function nudgeRow(): HTMLElement {
   const field = (label: string, which: 'small' | 'big') => {
@@ -121,9 +134,18 @@ function nudgeRow(): HTMLElement {
  * Never synced with the account: write() is not used here.
  */
 function aiSection(): HTMLElement {
+  const provider = h('select', { class: 'settings-text', 'aria-label': tr('Тип подключения') },
+    h('option', { value: 'compatible' }, tr('Совместимый с OpenAI API')),
+    ...(!keyInApp() ? [h('option', { value: 'gigachat' }, 'GigaChat')] : []));
+  const scope = h('select', { class: 'settings-text', 'aria-label': tr('Тип доступа') },
+    ...GIGACHAT_SCOPES.map((value, i) => h('option', { value }, tr(['Физические лица', 'Бизнес · пакеты', 'Бизнес · по потреблению'][i]!))));
+  const isGiga = () => provider.value === 'gigachat';
+  const field = (label: string, input: HTMLElement) => h('label', { class: 'settings-field settings-field-wide' }, h('span', {}, label), input);
   const url = h('input', { class: 'settings-text', type: 'url', placeholder: 'https://api.deepseek.com/', spellcheck: false, autocomplete: 'off', 'aria-label': tr('Адрес API') });
   const model = h('input', { class: 'settings-text', type: 'text', placeholder: 'deepseek-chat', spellcheck: false, autocomplete: 'off', 'aria-label': tr('Модель') });
   const key = h('input', { class: 'settings-text', type: 'password', placeholder: 'sk-…', spellcheck: false, autocomplete: 'off', 'aria-label': tr('Ключ API') });
+  const expires = h('input', { class: 'settings-text', type: 'datetime-local', 'aria-label': tr('Срок действия ключа (если известен)') });
+  const expiredMessage = tr('Срок действия ключа API истёк. Замените его в Настройках → Нейросеть.');
   const status = h('p', { class: 'settings-note settings-ai-status', role: 'status' });
   const say = (text: string, error = false) => {
     status.textContent = text;
@@ -133,21 +155,38 @@ function aiSection(): HTMLElement {
   const save = h('button', { class: 'text-button primary', type: 'button' }, tr('Сохранить'));
   const check = h('button', { class: 'text-button', type: 'button' }, tr('Проверить'));
   const off = h('button', { class: 'text-button', type: 'button' }, tr('Отключить'));
+  const keyLabel = h('span', {});
+  const keyField = h('label', { class: 'settings-field settings-field-wide' }, keyLabel, key);
+  const urlField = field(tr('Адрес API'), url);
+  const scopeField = field(tr('Тип доступа'), scope);
+  const privacy = h('p', { class: 'settings-note' });
+  let savedGiga = false;
+  let savedExpiration = '';
+  key.addEventListener('input', () => {
+    if (key.value && expires.value === savedExpiration) expires.value = '';
+  });
   const refresh = () => {
-    key.placeholder = hasKey ? tr('Ключ сохранён. Введите новый, чтобы заменить') : 'sk-…';
-    check.disabled = !hasKey;
+    const giga = isGiga();
+    const savedKey = hasKey && savedGiga === giga;
+    urlField.hidden = giga;
+    scopeField.hidden = !giga;
+    const label = giga ? tr('Ключ авторизации') : tr('Ключ API');
+    keyLabel.textContent = label;
+    key.setAttribute('aria-label', label);
+    model.placeholder = giga ? 'GigaChat' : 'deepseek-chat';
+    privacy.textContent = giga
+      ? tr('Для GigaChat нужен вход в Симметрику. Ключ хранится до закрытия вкладки и передаётся серверу Симметрики для обмена на токен GigaChat.')
+      : keyInApp()
+        ? tr('Ключ хранится в Связке ключей этого Mac, запросы идут из приложения прямо в вашу нейросеть.')
+        : tr('Ключ хранится до закрытия этой вкладки. Запросы идут прямо в вашу нейросеть.');
+    key.placeholder = savedKey ? tr('Ключ сохранён. Введите новый, чтобы заменить') : giga ? '' : 'sk-…';
+    check.disabled = !savedKey;
     off.disabled = !hasKey && !url.value && !model.value;
   };
-  void ownAiDraft().then((d) => {
-    url.value = d.url;
-    model.value = d.model;
-    hasKey = d.hasKey;
-    refresh();
-    if (hasKey) say(tr('Подключена своя нейросеть: {0}.', d.model));
-  });
   const presets = h(
     'div',
     { class: 'settings-ai-presets' },
+    h('span', { class: 'settings-ai-presets-label' }, tr('Заполнить для:')),
     ...OWN_AI_PRESETS.map((p) =>
       h('button', {
         class: 'text-button settings-ai-preset',
@@ -160,14 +199,48 @@ function aiSection(): HTMLElement {
       }, p.name),
     ),
   );
+  void ownAiDraft().then((d) => {
+    savedGiga = !!d.scope;
+    provider.value = savedGiga ? 'gigachat' : 'compatible';
+    if (d.scope) scope.value = d.scope;
+    url.value = savedGiga ? '' : d.url;
+    model.value = d.model;
+    hasKey = d.hasKey;
+    if (d.expiresAt !== undefined) {
+      const date = new Date(d.expiresAt);
+      expires.value = new Date(d.expiresAt - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+      savedExpiration = expires.value;
+    }
+    refresh();
+    presets.hidden = savedGiga;
+    if (hasKey && d.expiresAt !== undefined && d.expiresAt <= Date.now()) say(expiredMessage, true);
+    else if (hasKey) say(tr('Подключена своя нейросеть: {0}.', d.model));
+  });
+  provider.addEventListener('change', () => {
+    key.value = '';
+    expires.value = '';
+    model.value = isGiga() ? 'GigaChat' : '';
+    presets.hidden = isGiga();
+    say('');
+    refresh();
+  });
   save.addEventListener('click', async () => {
-    if (!hasKey && !key.value.trim()) return say(tr('Вставьте ключ API'), true), key.focus();
+    const giga = isGiga();
+    if ((!hasKey || savedGiga !== giga) && !key.value.trim()) {
+      say(tr('Вставьте ключ API'), true);
+      key.focus();
+      return;
+    }
     try {
-      await saveOwnAi(url.value, model.value, key.value || undefined);
+      const expiresAt = expires.value ? new Date(expires.value).getTime() : null;
+      await saveOwnAi(url.value, model.value, key.value || undefined, giga ? scope.value as GigaChatScope : undefined, expiresAt);
       hasKey = true;
+      savedGiga = giga;
+      savedExpiration = expires.value;
       key.value = '';
       refresh();
-      say(needsReload(url.value) ? tr('Сохранено. Обновите страницу, и нейросеть заработает.') : tr('Сохранено. Нажмите «Проверить», чтобы убедиться, что всё работает.'));
+      if (expiresAt !== null && expiresAt <= Date.now()) say(expiredMessage, true);
+      else say(!giga && needsReload(url.value) ? tr('Сохранено. Обновите страницу, и нейросеть заработает.') : tr('Сохранено. Нажмите «Проверить», чтобы убедиться, что всё работает.'));
     } catch (error) {
       say(error instanceof Error ? error.message : String(error), true);
     }
@@ -187,34 +260,38 @@ function aiSection(): HTMLElement {
     }
   });
   off.addEventListener('click', async () => {
-    await clearOwnAi();
+    try {
+      await clearOwnAi();
+    } catch (error) {
+      say(error instanceof Error ? error.message : String(error), true);
+      return;
+    }
     url.value = '';
     model.value = '';
     key.value = '';
+    expires.value = '';
     hasKey = false;
     refresh();
     // The macOS app without a server has no other neural network to fall back on.
     const serverless = keyInApp() && !(globalThis as { __csServer?: string }).__csServer;
     say(serverless ? tr('Своя нейросеть отключена.') : tr('Своя нейросеть отключена. Нейросетевые функции снова идут через сервер Симметрики.'));
   });
-  const field = (label: string, input: HTMLElement) => h('label', { class: 'settings-field settings-field-wide' }, h('span', {}, label), input);
   return h(
     'section',
     { class: 'settings-ai', id: 'settings-ai' },
-    h('div', { class: 'settings-label' }, tr('Нейросеть')),
-    h('p', { class: 'settings-ai-intro' }, tr('Своя нейросеть для макетов по описанию, текстов, заметок к слайдам и имён слоёв. Подойдёт любой сервис с API как у OpenAI. Пользуетесь ею только вы, запросы оплачиваются по вашему ключу.')),
-    h('div', { class: 'settings-ai-presets' }, h('span', { class: 'settings-ai-presets-label' }, tr('Заполнить для:')), ...presets.children),
-    h('div', { class: 'settings-ai-fields' }, field(tr('Адрес API'), url), field(tr('Модель'), model), field(tr('Ключ API'), key)),
+    h('p', { class: 'settings-ai-intro' }, tr('Подключите свою нейросеть для макетов, текстов, заметок к слайдам и имён слоёв. Запросы оплачиваются по вашему ключу.')),
+    field(tr('Тип подключения'), provider),
+    presets,
+    h('div', { class: 'settings-ai-fields' }, urlField, scopeField, field(tr('Модель'), model), keyField, field(tr('Срок действия ключа (если известен)'), expires)),
     h('div', { class: 'settings-ai-buttons' }, save, check, off),
     status,
-    h('p', { class: 'settings-note' }, keyInApp()
-      ? tr('Ключ хранится в Связке ключей этого Mac, запросы идут из приложения прямо в вашу нейросеть.')
-      : tr('Ключ хранится только в этом браузере и не попадает на сервер Симметрики: запросы идут прямо в вашу нейросеть.')),
+    privacy,
   );
 }
 
 export class SettingsDialog {
   private readonly overlay: HTMLElement;
+  private readonly previouslyFocused = document.activeElement;
 
   constructor(options: SettingsOptions = {}) {
     const language = choice<Lang>('cs-lang', tr('Язык интерфейса'), [['ru', 'Русский'], ['en', 'English']], lang, (v) => {
@@ -233,7 +310,7 @@ export class SettingsDialog {
       write(DOCK_KEY, v);
       options.onDock?.(v);
     });
-    const bar = choice<ContextBarMode>('cs-bar', tr('Панель над выделением'), [['folded', tr('Когда правая панель свёрнута')], ['always', tr('Всегда')], ['never', tr('Никогда')]], savedContextBar(), (v) => {
+    const bar = choice<ContextBarMode>('cs-bar', tr('Панель над выделением'), [['folded', tr('При свёрнутой панели')], ['always', tr('Всегда')], ['never', tr('Никогда')]], savedContextBar(), (v) => {
       write(CONTEXT_BAR_KEY, v);
       options.onContextBar?.(v);
     });
@@ -249,13 +326,16 @@ export class SettingsDialog {
     };
     const view = savedView();
     const labels = choice<string>('cs-labels', tr('Поля в панели свойств'), [['icons', tr('Значки')], ['labels', tr('Значки и подписи')]], view.propertyLabels ? 'labels' : 'icons', (v) => setView({ propertyLabels: v === 'labels' }));
-    const cursors = choice<string>('cs-cursors', tr('Курсоры участников'), [['show', tr('Показывать')], ['hide', tr('Скрывать')]], view.cursors ? 'show' : 'hide', (v) => setView({ cursors: v === 'show' }));
-    const smart = choice<string>('cs-smart', tr('Умные символы при наборе'), [['on', tr('Включены')], ['off', tr('Выключены')]], view.smartSymbols ? 'on' : 'off', (v) => setView({ smartSymbols: v === 'on' }));
-    const motion = choice<string>('cs-motion', tr('Анимации интерфейса'), [['on', tr('Включены')], ['off', tr('Выключены')]], view.motion ? 'on' : 'off', (v) => setView({ motion: v === 'on' }));
-    const sounds = choice<string>('cs-sounds', tr('Звуки'), [['on', tr('Включены')], ['off', tr('Выключены')]], view.sounds ? 'on' : 'off', (v) => {
-      setView({ sounds: v === 'on' });
-      // Heard at once: so the choice can be judged.
-      if (v === 'on') {
+    const cursors = toggle(tr('Курсоры участников'), view.cursors, (cursors) => setView({ cursors }));
+    const smart = toggle(tr('Умные символы при наборе'), view.smartSymbols, (smartSymbols) => setView({ smartSymbols }));
+    const motion = toggle(tr('Анимации интерфейса'), view.motion, (motion) => {
+      setView({ motion });
+      if (motion) delete document.documentElement.dataset.motion;
+      else document.documentElement.dataset.motion = 'off';
+    });
+    const sounds = toggle(tr('Звуки'), view.sounds, (sounds) => {
+      setView({ sounds });
+      if (sounds) {
         setSoundsEnabled(true);
         play('snap');
       }
@@ -265,34 +345,47 @@ export class SettingsDialog {
       ? choice<CommentMail>('cs-mail', tr('Письма о комментариях'), [['all', tr('Ответы и упоминания')], ['mentions', tr('Только упоминания')], ['none', tr('Не присылать')]], saved === 'mentions' || saved === 'none' ? saved : 'all', (v) => write(MAIL_COMMENTS_KEY, v))
       : null;
     const close = h('button', { class: 'icon-button', type: 'button', title: tr('Закрыть (Esc)'), 'aria-label': tr('Закрыть'), onclick: () => this.close() }, icon('close'));
+    const body = h('div', { class: 'settings-body' });
+    const navigation = h('nav', { class: 'settings-nav', 'aria-label': tr('Настройки') });
+    const sections = [
+      { id: 'appearance', label: tr('Внешний вид'), rows: [
+        language, theme, describe(size, tr('Размер текста и кнопок панелей; холст не меняется.')),
+        describe(motion, tr('Плавное прилипание, вставка и переходы. Выключаются сами, если в системе включено «Уменьшить движение».')),
+      ] },
+      { id: 'editor', label: tr('Редактор'), rows: [
+        dock, bar, labels,
+        describe(cursors, tr('Курсоры других людей в файле; их выделения видны всё равно.')),
+        describe(smart, tr('При наборе: -- → —, -> → →, ... → …, кавычки — «ёлочки» в русском тексте. Backspace сразу после замены возвращает набранное.')),
+        describe(sounds, tr('Тихие звуки: прилипание к направляющей, вставка, отмена, готовый экспорт.')),
+        describe(nudgeRow(), tr('Насколько стрелки сдвигают выделенные слои, в пикселях.')),
+      ] },
+      ...(mail ? [{ id: 'notifications', label: tr('Уведомления'), rows: [mail] }] : []),
+      { id: 'ai', label: tr('Нейросеть'), rows: [aiSection()] },
+    ];
+    const panels = sections.map(({ id, label, rows }) => {
+      const panel = h('section', { class: 'settings-panel', id: `settings-panel-${id}`, 'aria-label': label },
+        ...rows);
+      body.append(panel);
+      const button = h('button', { class: 'settings-nav-button', type: 'button', 'aria-controls': panel.id }, label);
+      navigation.append(button);
+      return { id, panel, button };
+    });
+    const select = (id: string) => {
+      for (const item of panels) {
+        const selected = item.id === id;
+        item.panel.hidden = !selected;
+        item.button.setAttribute('aria-pressed', String(selected));
+      }
+      body.scrollTop = 0;
+    };
+    for (const item of panels) item.button.addEventListener('click', () => select(item.id));
+    select(options.section ?? 'appearance');
     const dialog = h(
       'div',
       { class: 'dialog settings-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Настройки') },
       h('header', { class: 'dialog-header' }, h('h2', {}, tr('Настройки')), close),
-      h(
-        'div',
-        { class: 'settings-body' },
-        language,
-        theme,
-        size,
-        h('p', { class: 'settings-note' }, tr('Размер текста и кнопок панелей; холст не меняется.')),
-        dock,
-        bar,
-        labels,
-        cursors,
-        h('p', { class: 'settings-note' }, tr('Курсоры других людей в файле; их выделения видны всё равно.')),
-        smart,
-        h('p', { class: 'settings-note' }, tr('При наборе: -- → —, -> → →, ... → …, кавычки — «ёлочки» в русском тексте. Backspace сразу после замены возвращает набранное.')),
-        motion,
-        h('p', { class: 'settings-note' }, tr('Плавное прилипание, вставка и переходы. Выключаются сами, если в системе включено «Уменьшить движение».')),
-        sounds,
-        h('p', { class: 'settings-note' }, tr('Тихие звуки: прилипание к направляющей, вставка, отмена, готовый экспорт.')),
-        nudgeRow(),
-        h('p', { class: 'settings-note' }, tr('Насколько стрелки сдвигают выделенные слои, в пикселях.')),
-        mail,
-        h('p', { class: 'settings-note' }, tr('Настройки запоминаются в вашем аккаунте, а без входа — в этом браузере.')),
-        aiSection(),
-      ),
+      h('div', { class: 'settings-layout' }, navigation, body),
+      h('p', { class: 'settings-footer settings-note' }, tr('Настройки запоминаются в вашем аккаунте, а без входа — в этом браузере.')),
     );
     this.overlay = h('div', { class: 'dialog-overlay' }, dialog);
     this.overlay.addEventListener('pointerdown', (e) => {
@@ -305,12 +398,12 @@ export class SettingsDialog {
     document.body.append(this.overlay);
     if (options.section === 'ai') {
       const ai = dialog.querySelector('#settings-ai') as HTMLElement;
-      ai.scrollIntoView({ block: 'start' });
       (ai.querySelector('input') as HTMLElement).focus({ preventScroll: true });
-    } else (dialog.querySelector('input:checked') as HTMLElement | null)?.focus();
+    } else panels[0]?.button.focus();
   }
 
   close(): void {
     this.overlay.remove();
+    if (this.previouslyFocused instanceof HTMLElement) this.previouslyFocused.focus();
   }
 }

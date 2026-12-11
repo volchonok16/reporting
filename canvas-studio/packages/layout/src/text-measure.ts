@@ -179,6 +179,16 @@ export interface TextMeasurer extends TextMeasureApi {
   measure(style: TextStyle, maxWidth: number | null): TextMetrics;
 }
 
+/**
+ * Where the first line starts inside the text box. A box shorter than the
+ * text keeps the top of the letters inside the box: centring them used to
+ * push the tops out, and a clipping parent cut them off.
+ */
+export function textBlockTop(align: 'TOP' | 'CENTER' | 'BOTTOM', boxHeight: number, contentHeight: number): number {
+  const top = align === 'CENTER' ? (boxHeight - contentHeight) / 2 : align === 'BOTTOM' ? boxHeight - contentHeight : 0;
+  return top < 0 ? 0 : top;
+}
+
 export function lineHeightPx(style: Pick<TextStyle, 'lineHeight' | 'fontSize'>): number {
   const lh = style.lineHeight;
   switch (lh.unit) {

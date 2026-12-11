@@ -5,7 +5,7 @@
 // names get a find-and-replace and a folder. Untouched fields stay as each style
 // has them. Bound layers follow in the same undo step.
 
-import type { Color, Document, LetterSpacing, LineHeight, NodeId, NodeProps, Paint, TextCase, TextDecoration } from '#core';
+import { tr, type Color, type Document, type LetterSpacing, type LineHeight, type NodeId, type NodeProps, type Paint, type TextCase, type TextDecoration } from '#core';
 import { fromOklch, toOklch } from './color-math.ts';
 
 /** A number change: set to a value, add to it, or multiply it. */
@@ -59,6 +59,51 @@ export function parseLetterSpacing(text: string): ((now: LetterSpacing) => Lette
   const add = t.match(/^\+(\d+(?:\.\d+)?)$/);
   if (add) return (now) => ({ unit: now.unit, value: Math.round((now.value + Number(add[1])) * 100) / 100 });
   return null;
+}
+
+function trimNum(v: number): string {
+  return String(Math.round(v * 100) / 100);
+}
+
+/** The text panel: «Авто», «24», «140%», «×1.2». */
+export function formatLineHeight(lh: LineHeight): string {
+  if (lh.unit === 'AUTO') return tr('Авто');
+  if (lh.unit === 'PERCENT') return `${trimNum(lh.value)}%`;
+  if (lh.unit === 'MULTIPLIER') return `×${trimNum(lh.value)}`;
+  return trimNum(lh.value);
+}
+
+/** «0%» or «2px»: the unit sits in the value, as in Figma. */
+export function formatLetterSpacing(ls: LetterSpacing): string {
+  const n = trimNum(ls.value);
+  return ls.unit === 'PX' ? `${n}px` : `${n}%`;
+}
+
+/** Typed line height. A bare number is pixels. «×1.2» is a multiplier. «+4» follows parseLineHeight. */
+export function lineHeightFromText(text: string, now: LineHeight, fontSize: number): LineHeight | null {
+  const t = text.trim().replace(',', '.').replace('−', '-');
+  const mul = t.match(/^(?:[×xх*]\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*[×xх])$/i);
+  if (mul) return { unit: 'MULTIPLIER', value: Number(mul[1] ?? mul[2]) };
+  const fn = parseLineHeight(t);
+  return fn ? fn(now, fontSize) : null;
+}
+
+export function letterSpacingFromText(text: string, now: LetterSpacing): LetterSpacing | null {
+  const value = text.trim().replace(',', '.').replace('−', '-');
+  if (/^-?\d+(?:\.\d+)?$/.test(value)) return { unit: 'PX', value: Number(value) };
+  const fn = parseLetterSpacing(value);
+  return fn ? fn(now) : null;
+}
+
+/** Drag on the icon: pixels and percent move by `delta`, a multiplier by a tenth, «Авто» becomes pixels. */
+export function nudgeLineHeight(origin: LineHeight, delta: number, fontSize: number): LineHeight {
+  if (origin.unit === 'AUTO') return { unit: 'PX', value: Math.max(0, Math.round(fontSize * 1.2 + delta)) };
+  const step = origin.unit === 'MULTIPLIER' ? delta * 0.1 : delta;
+  return { unit: origin.unit, value: Math.max(0, Math.round((origin.value + step) * 100) / 100) };
+}
+
+export function nudgeLetterSpacing(origin: LetterSpacing, delta: number): LetterSpacing {
+  return { unit: origin.unit, value: Math.round((origin.value + delta) * 100) / 100 };
 }
 
 export interface TextChanges {

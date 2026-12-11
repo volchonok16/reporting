@@ -317,6 +317,9 @@ export function buildLocalStyles(host: LocalStylesHost): void {
   // Several text or colour styles: «Массовая правка» changes a common property at once (as Batch Styler).
   const batch = some && !doc.readOnly ? h('button', { class: 'icon-button', type: 'button', title: tr('Массовая правка стилей'), 'aria-label': tr('Массовая правка стилей'), onclick: () => void import('./batch-styles-dialog.ts').then(({ openBatchStyles }) => openBatchStyles(editor)) }, icon('sliders', 14)) : null;
   const body = batch ? host.section(tr('Стили'), batch) : host.section(tr('Стили'));
+  if (!doc.readOnly && doc.get(doc.rootId, 'fileKind') === 'DESIGN') body.append(h('button', { type: 'button', class: 'text-button wide',
+    onclick: () => void import('./resource-audit.ts').then(({ openResourceAudit }) => openResourceAudit(editor)),
+  }, tr('Проверить стили и переменные…')));
   if (kinds.every((k) => k.styles.length === 0)) {
     body.append(h('p', { class: 'styles-empty' }, tr('Пока нет. Чтобы сохранить оформление слоя как стиль, выделите слой и нажмите'), ' ', icon('styles', 12), ' ', tr('у заливки, текста или эффектов.')));
     return;

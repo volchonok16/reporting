@@ -4,6 +4,7 @@
 // the schema grow without migrating every stored node.
 
 import { tr } from './i18n.ts';
+import type { NodeId } from './ids.ts';
 export const SCHEMA_VERSION = 1;
 
 export type NodeType =
@@ -234,6 +235,8 @@ export interface PatternPaint {
 export interface EmbeddedFont {
   family: string;
   weight: number;
+  weightRange?: string;
+  unicodeRange?: string;
   italic: boolean;
   hash: string;
 }
@@ -395,7 +398,7 @@ export interface VectorNetwork {
 /** One export preset of a layer (FR-EXP): format, scale (or PDF/SVG at 1x) and file name suffix. */
 export interface ExportSetting {
   /** HTML — a standalone page of the layer (pictures, vectors and fonts inside). */
-  format: 'PNG' | 'JPG' | 'WEBP' | 'SVG' | 'PDF' | 'HTML';
+  format: 'PNG' | 'JPG' | 'WEBP' | 'SVG' | 'PDF' | 'HTML' | 'PPTX';
   scale: number;
   /** A size instead of the scale («512w», «300h» in Figma): the picture is this many px wide or high. */
   size?: { side: 'WIDTH' | 'HEIGHT'; px: number };
@@ -590,7 +593,17 @@ export type Effect = ShadowEffect | BlurEffect | NoiseEffect | GlassEffect | Tex
  * CYLINDER — wrapped round a cylinder or a cone (a cup, a tube) seen from the front.
  */
 export type Warp =
-  | { type: 'PERSPECTIVE'; corners: [Vec, Vec, Vec, Vec] }
+  | {
+      type: 'PERSPECTIVE';
+      corners: [Vec, Vec, Vec, Vec];
+      orientation?: { x: number; y: number; z: number; depth: number };
+      /** Extrusion behind the front face, expressed as a percentage in layer space. */
+      thickness?: number;
+      /** Override for the wall material; default derives from the face fill. */
+      sideColor?: Color;
+      /** Manual corners before the 3D rotation was applied. */
+      orientationBase?: [Vec, Vec, Vec, Vec];
+    }
   | {
       type: 'CYLINDER';
       /** VERTICAL — the cylinder stands (a cup), HORIZONTAL — it lies (a tube). */
@@ -673,7 +686,7 @@ export type PrototypeAction =
   /** Step 8: switches a variable collection to a mode for the whole prototype (a light / dark theme, a language). */
   | { type: 'SET_VARIABLE_MODE'; collectionId: string | null; modeId: string | null };
 
-export type PrototypeDevice = 'NONE' | 'IPHONE' | 'PIXEL' | 'IPAD' | 'MACBOOK';
+export type PrototypeDevice = 'NONE' | 'IPHONE' | 'IPHONE_COMPACT' | 'IPHONE_MAX' | 'PIXEL' | 'GALAXY' | 'IPAD' | 'IPAD_MINI' | 'ANDROID_TABLET' | 'MACBOOK' | 'DESKTOP' | 'WATCH';
 
 /** Frame: which way its content scrolls in the prototype (FR-PRT-030). */
 export type OverflowDirection = 'NONE' | 'VERTICAL' | 'HORIZONTAL' | 'BOTH';
@@ -1022,11 +1035,36 @@ export interface SlideTransition {
   duration: number;
 }
 
+export interface SlideTheme {
+  id: string;
+  name: string;
+  bg: string;
+  surface: string;
+  text: string;
+  muted: string;
+  accent: string;
+  heading: string;
+  body: string;
+  headingWeight: number;
+}
+
+export interface PptxLayoutRef {
+  master: string;
+  layout: string;
+  name: string;
+}
+
+export interface PptxPlaceholder {
+  type: string;
+  idx: string | null;
+}
+
 /** A slide of a presentation (a top-level frame): the speaker's notes, how it comes in, skipped in the show. */
 export interface SlideInfo {
   notes: string;
   transition?: SlideTransition;
   skip?: boolean;
+  pptxLayout?: PptxLayoutRef;
 }
 
 /** A table (FEAT-167): a grid frame of cells, each a frame with a text; the first row may be the header. */
@@ -1062,6 +1100,8 @@ export interface DiagramOffsets {
  */
 export interface DiagramSpec {
   layout: string;
+  /** Optional text description for accessible SVG export. */
+  svgDescription?: string;
   /** What is written; none — nothing yet, the kind's example is shown (not saved). */
   text?: string;
   /** Texts per syntax family, as diagrams kept them before one file was one diagram: read only. */
@@ -1078,7 +1118,7 @@ export interface DiagramSpec {
   spacing: Record<string, number>;
   /** Nodes moved by hand, per layout. */
   offsets: Record<string, DiagramOffsets>;
-  /** Light or dark drawing; none (auto) — as the interface of whoever looks. */
+  /** Legacy per-file theme, retained for compatibility with older editors. */
   look?: 'light' | 'dark';
   /** Colours of one's own (#RRGGBB) in place of the palette: branches, lanes, series take them in turn. */
   colors?: string[];
@@ -1204,8 +1244,15 @@ export interface BoardVoting {
 
 // ---------- Properties ----------
 
+export interface FigImportReport {
+  summary: string[];
+  issues: { message: string; layers: string[] }[];
+}
+
 export interface NodeProps {
   name: string;
+  /** A built-in tutorial note that can be hidden from the example canvas. */
+  tutorialNote: boolean;
   visible: boolean;
   locked: boolean;
   /** Soft deletion flag: deletion is an ordinary property so it can be undone and merged. */
@@ -1396,12 +1443,20 @@ export interface NodeProps {
 
   /** Fonts stored in the file (the document node only): everyone who opens it sees them. */
   embeddedFonts: EmbeddedFont[];
+  /** The import report travels with the document and its layer IDs. */
+  figImportReport: FigImportReport | null;
+  /** Document created from a Figma design export. */
+  figmaDesignImport: boolean;
   /** How exported files are named (the document node only); empty — "{name}". */
   exportNameTemplate: string;
   /** The document node: libraries switched on for this file (their components are offered in "Components"). */
   libraries: LibraryLink[];
   /** PAGE: the hidden page that keeps components taken from libraries (not in the page list). */
   libraryPage: boolean;
+  /** PAGE: hidden storage for reusable slide layouts. */
+  slideLayoutPage: boolean;
+  /** Stable publication key of an asset imported from Figma. */
+  figmaAssetKey: string | null;
   /** Component, component set, style, variable collection taken from a library: where from, which publication. */
   libraryRef: LibraryRef | null;
   /** Component, set or style moved here from another library file by cut and paste: files using it there follow it here. */
@@ -1527,8 +1582,27 @@ export interface NodeProps {
   slide: SlideInfo | null;
   /** The document node of a presentation: the chosen theme. */
   slideTheme: string | null;
+  /** Shared slide guides in percentages of the slide width or height. */
+  deckGuides: GuideLine[];
+  deckGuideMarginX: number;
+  deckGuideMarginY: number;
+  showDeckGuides: boolean;
+  slideChapter: boolean;
+  sharedSlideElement: boolean;
+  sharedSlideCopy: boolean;
+  slideJumpTarget: NodeId | null;
+  showSlideNumbers: boolean;
+  hideFirstSlideNumber: boolean;
+  /** A locked text layer generated by presentation numbering. */
+  slideNumberLabel: boolean;
+  customSlideThemes: SlideTheme[];
   /** A table's frame (FEAT-167). */
   table: TableInfo | null;
+  /** Frame containing an editable column chart. */
+  slideDataChart: boolean;
+  pptxPlaceholder: PptxPlaceholder | null;
+  pptxTemplateArtwork: boolean;
+  pptxMasterArtwork: boolean;
 }
 
 export type PropKey = keyof NodeProps;
@@ -1557,6 +1631,7 @@ export function solid(color: Color, opacity = 1): SolidPaint {
 
 export const BASE_DEFAULTS: NodeProps = {
   name: '',
+  tutorialNote: false,
   visible: true,
   locked: false,
   deleted: false,
@@ -1656,9 +1731,13 @@ export const BASE_DEFAULTS: NodeProps = {
   maxLines: 0,
   textRuns: [],
   embeddedFonts: [],
+  figImportReport: null,
+  figmaDesignImport: false,
   exportNameTemplate: '',
   libraries: [],
   libraryPage: false,
+  slideLayoutPage: false,
+  figmaAssetKey: null,
   libraryRef: null,
   movedFrom: null,
   fontVariantCaps: 'NORMAL',
@@ -1735,7 +1814,23 @@ export const BASE_DEFAULTS: NodeProps = {
   diagram: null,
   slide: null,
   slideTheme: null,
+  deckGuides: [],
+  deckGuideMarginX: 0,
+  deckGuideMarginY: 0,
+  showDeckGuides: true,
+  slideChapter: false,
+  sharedSlideElement: false,
+  sharedSlideCopy: false,
+  slideJumpTarget: null,
+  showSlideNumbers: false,
+  hideFirstSlideNumber: false,
+  slideNumberLabel: false,
+  customSlideThemes: [],
   table: null,
+  slideDataChart: false,
+  pptxPlaceholder: null,
+  pptxTemplateArtwork: false,
+  pptxMasterArtwork: false,
 };
 
 const WHITE = rgba(1, 1, 1);

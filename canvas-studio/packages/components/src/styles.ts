@@ -206,6 +206,21 @@ export function styleUsers(doc: Document, style: NodeId, binding?: StyleBinding)
   return out;
 }
 
+/** Index of style bindings, built in one pass for a document-wide audit. */
+export function styleUsageIndex(doc: Document): ReadonlyMap<NodeId, Set<NodeId>> {
+  const users = new Map<NodeId, Set<NodeId>>();
+  for (const page of doc.pages()) doc.store.walk(page, (id) => {
+    for (const { binding } of BINDINGS) {
+      const style = doc.get(id, binding);
+      if (!style) continue;
+      let layers = users.get(style);
+      if (!layers) users.set(style, (layers = new Set()));
+      layers.add(id);
+    }
+  });
+  return users;
+}
+
 /** Bindings that point at `style`, with or without a live style (for detaching after deletion). */
 function boundTo(doc: Document, style: NodeId): { id: NodeId; binding: StyleBinding }[] {
   return styleUsers(doc, style);

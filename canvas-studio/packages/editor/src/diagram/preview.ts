@@ -7,22 +7,22 @@ import type { Document } from '#core';
 import { isDark } from '../theme.ts';
 import { loadDiagramEngine } from './engine.ts';
 import { fontFaceCss, prepareSvg, rasterizePrepared } from './export.ts';
-import { diagramBackground, diagramDark, diagramFontFamily, diagramSpec, diagramText } from './model.ts';
+import { diagramBackground, diagramFontFamily, diagramSpec, diagramText } from './model.ts';
 
 /** Draws the diagram of `doc` fitted into the canvas (its CSS size); false — nothing to draw. */
-export async function drawDiagramPreview(canvas: HTMLCanvasElement, doc: Document): Promise<boolean> {
+export async function drawDiagramPreview(canvas: HTMLCanvasElement, doc: Document, size?: { width: number; height: number; dark: boolean }): Promise<boolean> {
   const engine = await loadDiagramEngine();
   const spec = diagramSpec(doc);
   const text = diagramText(spec) ?? engine.example(spec.layout, spec.direction);
-  const dark = diagramDark(spec, isDark());
+  const dark = size?.dark ?? isDark();
   const background = diagramBackground(dark);
   engine.manual.setOverrides(spec.offsets[spec.layout] ?? { nodes: {} });
   const look = engine.theme(spec.layout, spec.theme);
   const colors = spec.colors?.length && look.locked !== 'all' ? spec.colors : undefined;
   const result = engine.render({ text, layout: spec.layout, theme: look.theme, font: spec.font, direction: spec.direction, spacing: spec.spacing, dark, ...(colors ? { colors } : {}) });
-  const width = canvas.clientWidth || 400;
-  const height = canvas.clientHeight || 300;
-  const dpr = devicePixelRatio || 1;
+  const width = size?.width ?? (canvas.clientWidth || 400);
+  const height = size?.height ?? (canvas.clientHeight || 300);
+  const dpr = size ? 1 : (devicePixelRatio || 1);
   canvas.width = Math.round(width * dpr);
   canvas.height = Math.round(height * dpr);
   const ctx = canvas.getContext('2d');

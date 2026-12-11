@@ -11,7 +11,7 @@ import { gradientGrid, gradientPixels } from './gradients.ts';
 import type { FontFile } from './font-file.ts';
 import { capShape, isVariableStroke, multiply, nodeTransform, openEnds, pathsToSvg, shapePaths, sideStrokeRegion, type Matrix, type NetworkPart, type Rect } from '#geometry';
 import { dashOf, rectRadii, sideWeights } from './stroke.ts';
-import { decorationLookOf, decorationPath, isSketched, lineOffset, nodePaths, sketchOf, pathTextGlyphs, textStyleOf, vectorDrawing, type DecorationLook, type RunFont, type TextMeasurer } from '#layout';
+import { decorationLookOf, decorationPath, isSketched, lineOffset, nodePaths, sketchOf, pathTextGlyphs, textBlockTop, textStyleOf, vectorDrawing, type DecorationLook, type RunFont, type TextMeasurer } from '#layout';
 import { variableStrokeOf } from '#layout';
 import type { ImageCache } from './images.ts';
 import { needsPicture } from './export.ts';
@@ -280,9 +280,8 @@ class SvgWriter {
     const style = textStyleOf(d, id);
     const autoWidth = d.get(id, 'textAutoResize') === 'WIDTH_AND_HEIGHT';
     const { layout } = this.measurer.measure(style, autoWidth ? null : w);
-    const valign = d.get(id, 'textAlignV');
     const align = d.get(id, 'textAlignH');
-    const top = valign === 'CENTER' ? (h - layout.height) / 2 : valign === 'BOTTOM' ? h - layout.height : 0;
+    const top = textBlockTop(d.get(id, 'textAlignV'), h, layout.height);
     const spans: string[] = [];
     const shapes: string[] = [];
     // A styled underline (wavy, dotted, its own thickness or offset) is drawn as a shape: SVG viewers do not know these.

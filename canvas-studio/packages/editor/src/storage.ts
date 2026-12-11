@@ -7,6 +7,7 @@ const DB_NAME = 'canvas-studio';
 const STORE = 'files';
 /** Small records for the file list, so listing never loads whole documents. */
 const META = 'meta';
+const AI_DRAFTS = 'drafts';
 const VERSION = 2;
 
 export interface FileMeta {
@@ -14,14 +15,16 @@ export interface FileMeta {
   name: string;
   savedAt: number;
   createdAt: number;
-  /** Project the file is in; none — "Drafts". */
   projectId?: string | null;
+  /** Team for a file stored directly in the team. */
+  teamId?: string | null;
   /** Preview for the file browser: an image URL (a data: URL in this browser). */
   thumb?: string;
   /** What this person may do with the file (server files; none — own file). */
   role?: Role;
   /** Owner's name, for files shared with this person. */
   ownerName?: string;
+  lastEditorName?: string | null;
   /** Others have access (people, invitations or a link). */
   shared?: boolean;
   /** A team file the team does not see (only the people of the file and team admins). */
@@ -60,6 +63,8 @@ export interface StoredFile {
   branch?: BranchMeta;
   /** Server file opened from the copy in this browser (no network). */
   offline?: boolean;
+  /** The server copy can be viewed while the browser's unsent edits are unavailable. */
+  localCopyUnavailable?: boolean;
   /** Changes made earlier that the server has not confirmed yet (sent when the file opens). */
   pending?: unknown[];
 }
@@ -89,38 +94,102 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
-async function run<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>, name = STORE): Promise<T> {
-  const db = await open();
+async function run<T>(
+  mode: IDBTransactionMode,
+  fn: (store: IDBObjectStore, tx: IDBTransaction) => IDBRequest<T>,
+  name = STORE,
+  database = open,
+  additionalStores: string[] = [],
+): Promise<T> {
+  const db = await database();
   try {
     return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(name, mode);
-      const request = fn(tx.objectStore(name));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error(tr('Ошибка IndexedDB')));
+      const tx = db.transaction([name, ...additionalStores], mode);
+      try {
+        const request = fn(tx.objectStore(name), tx);
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error ?? request.error ?? new Error(tr('Ошибка IndexedDB')));
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
     });
   } finally {
     db.close();
   }
 }
 
+function openLayoutDrafts(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    // Kept separate so a tab with the previous editor can still open the files database.
+    const request = indexedDB.open('canvas-studio-ai-layout-drafts', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(AI_DRAFTS);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export const layoutDraftStorage = {
+  load<T>(key: string): Promise<T | undefined> {
+    return run('readonly', (store) => store.get(key) as IDBRequest<T | undefined>, AI_DRAFTS, openLayoutDrafts);
+  },
+  save<T>(key: string, latest: string, draft: T): Promise<IDBValidKey> {
+    return run('readwrite', (store) => {
+      store.put(key, latest);
+      return store.put(draft, key);
+    }, AI_DRAFTS, openLayoutDrafts);
+  },
+  remove(key: string, latest: string): Promise<undefined> {
+    return run('readwrite', (store) => {
+      const pointer = store.get(latest);
+      pointer.onsuccess = () => { if (pointer.result === key) store.delete(latest); };
+      return store.delete(key);
+    }, AI_DRAFTS, openLayoutDrafts);
+  },
+};
+
+export const FILE_THUMBNAIL_SIZE = { width: 480, height: 360 } as const;
+
 export const storage = {
   load(id: string): Promise<StoredFile | undefined> {
     return run('readonly', (s) => s.get(id) as IDBRequest<StoredFile | undefined>);
   },
   async save(file: StoredFile): Promise<IDBValidKey> {
-    const old = await run('readonly', (s) => s.get(file.id) as IDBRequest<FileMeta | undefined>, META);
     const { projectId, role: _role, signedIn: _signedIn, ownerName: _ownerName, ...record } = file;
-    await run('readwrite', (s) => s.put({ ...old, id: file.id, name: file.name, savedAt: file.savedAt, createdAt: old?.createdAt ?? file.savedAt, projectId: old ? (old.projectId ?? null) : (projectId ?? null), ...(snapshotKind(file.snapshot) ? { kind: snapshotKind(file.snapshot)! } : {}) } satisfies FileMeta), META);
-    return run('readwrite', (s) => s.put(record));
+    const kind = snapshotKind(file.snapshot);
+    return run('readwrite', (store, tx) => {
+      const meta = tx.objectStore(META);
+      const previous = meta.get(file.id) as IDBRequest<FileMeta | undefined>;
+      previous.onsuccess = () => {
+        const old = previous.result;
+        meta.put({
+          ...old,
+          id: file.id,
+          name: file.name,
+          savedAt: file.savedAt,
+          createdAt: old?.createdAt ?? file.savedAt,
+          projectId: old ? (old.projectId ?? null) : (projectId ?? null),
+          ...(kind ? { kind } : {}),
+        } satisfies FileMeta);
+      };
+      return store.put(record);
+    }, STORE, open, [META]);
   },
   /** Changes the list record only (project, preview): not an edit of the document. */
   async setMeta(id: string, patch: Partial<Pick<FileMeta, 'projectId' | 'thumb'>>): Promise<void> {
-    const old = await run('readonly', (s) => s.get(id) as IDBRequest<FileMeta | undefined>, META);
-    if (old) await run('readwrite', (s) => s.put({ ...old, ...patch }), META);
+    await run('readwrite', (store) => {
+      const previous = store.get(id) as IDBRequest<FileMeta | undefined>;
+      previous.onsuccess = () => {
+        if (previous.result) store.put({ ...previous.result, ...patch });
+      };
+      return previous;
+    }, META);
   },
   async remove(id: string): Promise<undefined> {
-    await run('readwrite', (s) => s.delete(id) as IDBRequest<undefined>, META);
-    return run('readwrite', (s) => s.delete(id) as IDBRequest<undefined>);
+    return run('readwrite', (store, tx) => {
+      tx.objectStore(META).delete(id);
+      return store.delete(id) as IDBRequest<undefined>;
+    }, STORE, open, [META]);
   },
   /** Every stored file, most recently saved first (FR-FIL file list). */
   async list(): Promise<FileMeta[]> {
@@ -176,7 +245,7 @@ export function newFileId(): string {
 /** Debounced autosave: waits for a quiet period, never runs two saves at once. */
 export class Autosaver {
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private running = false;
+  private running: Promise<void> | null = null;
   private pending = false;
   private readonly delay: number;
   private readonly save: () => Promise<void>;
@@ -202,28 +271,30 @@ export class Autosaver {
     this.timer = setTimeout(tick, this.delay);
   }
 
-  async flush(): Promise<void> {
+  flush(): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    if (this.running) {
-      this.pending = true;
-      return;
-    }
-    this.running = true;
-    this.onState?.('saving');
+    this.pending = true;
+    this.running ??= Promise.resolve().then(() => this.drain());
+    return this.running;
+  }
+
+  private async drain(): Promise<void> {
     try {
-      await this.save();
-      this.onState?.('saved');
-    } catch (error) {
-      this.onState?.('error', error instanceof Error ? error.message : String(error));
-    } finally {
-      this.running = false;
-      if (this.pending) {
+      while (this.pending) {
         this.pending = false;
-        void this.flush();
+        this.onState?.('saving');
+        try {
+          await this.save();
+          if (!this.pending && !this.timer) this.onState?.('saved');
+        } catch (error) {
+          this.onState?.('error', error instanceof Error ? error.message : String(error));
+        }
       }
+    } finally {
+      this.running = null;
     }
   }
 }

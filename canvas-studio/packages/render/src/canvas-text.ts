@@ -86,9 +86,11 @@ export class CanvasTextMeasurer implements TextMeasurer {
     let m = this.metricCache.get(key);
     if (!m) {
       applyFont(this.ctx, font);
-      const t = this.ctx.measureText('Hgдй');
-      const ascent = t.fontBoundingBoxAscent ?? font.fontSize * 0.8;
-      const descent = t.fontBoundingBoxDescent ?? font.fontSize * 0.2;
+      // The ink of a display face (Halvar Breit) can stand outside the font's
+      // own box. The line has to cover that ink, or the tops are clipped.
+      const t = this.ctx.measureText('HgдйАЁ0');
+      const ascent = Math.max(t.fontBoundingBoxAscent || 0, t.actualBoundingBoxAscent || 0);
+      const descent = Math.max(t.fontBoundingBoxDescent || 0, t.actualBoundingBoxDescent || 0);
       m = Number.isFinite(ascent) && ascent > 0 ? { ascent, descent } : { ascent: font.fontSize * 0.8, descent: font.fontSize * 0.2 };
       this.metricCache.set(key, m);
     }

@@ -85,49 +85,95 @@ function pdfString(text: string): string {
   return `<${hex.toUpperCase()}>`;
 }
 
+export interface PdfPixels {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+/** One picture on a page. `y` grows down from the top, as on the canvas. */
+export interface PdfPlacedImage {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pixels: PdfPixels;
+}
+
 export interface PdfPageImage {
   /** Page size in points. */
   width: number;
   height: number;
-  /** Pixel data (RGBA) of the rendered page. */
-  pixels: { width: number; height: number; data: Uint8ClampedArray };
+  /** Fills the page when `images` is omitted. */
+  pixels?: PdfPixels;
+  /** Several pictures on one page, each at its own rectangle. */
+  images?: readonly PdfPlacedImage[];
+  /** Smooth the picture when a viewer scales it. Off for a design, where hard edges should stay. */
+  interpolate?: boolean;
+}
+
+/** Assembles pages one image at a time, so a tiled diagram need not keep every tile in memory. */
+export class PdfBuilder {
+  private readonly pdf = new PdfWriter();
+  private readonly catalog = this.pdf.reserve();
+  private readonly pagesRef = this.pdf.reserve();
+  private readonly kids: number[] = [];
+
+  async addPage(page: { width: number; height: number; interpolate?: boolean; images: AsyncIterable<PdfPlacedImage> | readonly PdfPlacedImage[] }): Promise<void> {
+    const names: string[] = [];
+    const draws: string[] = [];
+    let i = 0;
+    for await (const image of page.images) {
+      const ref = await addImage(this.pdf, image.pixels, page.interpolate === true);
+      const name = `Im${i++}`;
+      names.push(`/${name} ${ref} 0 R`);
+      const y = page.height - image.y - image.height;
+      draws.push(`q\n${round(image.width)} 0 0 ${round(image.height)} ${round(image.x)} ${round(y)} cm\n/${name} Do\nQ\n`);
+    }
+    const content = encoder.encode(draws.join(''));
+    const contentRef = this.pdf.add(`<< /Length ${content.length} >>`, content);
+    const resources = names.length ? `/Resources << /XObject << ${names.join(' ')} >> >> ` : '';
+    this.kids.push(this.pdf.add(`<< /Type /Page /Parent ${this.pagesRef} 0 R /MediaBox [0 0 ${round(page.width)} ${round(page.height)}] ${resources}/Contents ${contentRef} 0 R >>`));
+  }
+
+  finish(title: string): Uint8Array {
+    this.pdf.set(this.pagesRef, `<< /Type /Pages /Kids [${this.kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${this.kids.length} >>`);
+    this.pdf.set(this.catalog, `<< /Type /Catalog /Pages ${this.pagesRef} 0 R >>`);
+    return this.pdf.build(this.catalog, title);
+  }
+}
+
+async function addImage(pdf: PdfWriter, pixels: PdfPixels, interpolate: boolean): Promise<number> {
+  const { width: pw, height: ph, data } = pixels;
+  const rgb = new Uint8Array(pw * ph * 3);
+  const alpha = new Uint8Array(pw * ph);
+  let opaque = true;
+  for (let i = 0, j = 0, k = 0; i < data.length; i += 4, j += 3, k++) {
+    rgb[j] = data[i]!;
+    rgb[j + 1] = data[i + 1]!;
+    rgb[j + 2] = data[i + 2]!;
+    alpha[k] = data[i + 3]!;
+    if (data[i + 3] !== 255) opaque = false;
+  }
+  let smask = '';
+  if (!opaque) {
+    const mask = await deflate(alpha);
+    const maskRef = pdf.add(`<< /Type /XObject /Subtype /Image /Width ${pw} /Height ${ph} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${mask.length} >>`, mask);
+    smask = ` /SMask ${maskRef} 0 R`;
+  }
+  const image = await deflate(rgb);
+  const smooth = interpolate ? ' /Interpolate true' : '';
+  return pdf.add(`<< /Type /XObject /Subtype /Image /Width ${pw} /Height ${ph} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode${smooth}${smask} /Length ${image.length} >>`, image);
 }
 
 /** Builds a PDF from rendered pages. Pure function of its input (testable without a browser canvas). */
 export async function buildPdf(pages: readonly PdfPageImage[], title: string): Promise<Uint8Array> {
-  const pdf = new PdfWriter();
-  const catalog = pdf.reserve();
-  const pagesRef = pdf.reserve();
-  const kids: number[] = [];
+  const doc = new PdfBuilder();
   for (const page of pages) {
-    const { width: pw, height: ph, data } = page.pixels;
-    const rgb = new Uint8Array(pw * ph * 3);
-    const alpha = new Uint8Array(pw * ph);
-    let opaque = true;
-    for (let i = 0, j = 0, k = 0; i < data.length; i += 4, j += 3, k++) {
-      rgb[j] = data[i]!;
-      rgb[j + 1] = data[i + 1]!;
-      rgb[j + 2] = data[i + 2]!;
-      alpha[k] = data[i + 3]!;
-      if (data[i + 3] !== 255) opaque = false;
-    }
-    let smask = '';
-    if (!opaque) {
-      const mask = await deflate(alpha);
-      const maskRef = pdf.add(`<< /Type /XObject /Subtype /Image /Width ${pw} /Height ${ph} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${mask.length} >>`, mask);
-      smask = ` /SMask ${maskRef} 0 R`;
-    }
-    const image = await deflate(rgb);
-    const imageRef = pdf.add(`<< /Type /XObject /Subtype /Image /Width ${pw} /Height ${ph} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode${smask} /Length ${image.length} >>`, image);
-    const w = round(page.width);
-    const h = round(page.height);
-    const content = encoder.encode(`q\n${w} 0 0 ${h} 0 0 cm\n/Im0 Do\nQ\n`);
-    const contentRef = pdf.add(`<< /Length ${content.length} >>`, content);
-    kids.push(pdf.add(`<< /Type /Page /Parent ${pagesRef} 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 ${imageRef} 0 R >> >> /Contents ${contentRef} 0 R >>`));
+    const images = page.images ?? (page.pixels ? [{ x: 0, y: 0, width: page.width, height: page.height, pixels: page.pixels }] : []);
+    await doc.addPage({ width: page.width, height: page.height, interpolate: page.interpolate, images });
   }
-  pdf.set(pagesRef, `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`);
-  pdf.set(catalog, `<< /Type /Catalog /Pages ${pagesRef} 0 R >>`);
-  return pdf.build(catalog, title);
+  return doc.finish(title);
 }
 
 function round(v: number): string {

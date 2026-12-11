@@ -44,7 +44,7 @@ async function build() {
       if (ext === '.ts') {
         const out = join(DIST, rel.replace(/\.ts$/, '.js'));
         await mkdir(dirname(out), { recursive: true });
-        const js = transformTs(await readFile(file, 'utf8'), { rewriteExtensions: true });
+        const js = transformTs(await readFile(file, 'utf8'), { rewriteExtensions: true, sourcePath: rel });
         const small = minify(js);
         if (!small.ok) kept.push(rel);
         before += js.length;
@@ -77,6 +77,7 @@ async function build() {
   }
   const html = await readFile(join(ROOT, 'apps/web/index.html'), 'utf8');
   await writeFile(join(DIST, 'index.html'), transformHtml(html, { extension: '.js' }));
+  await cp(join(ROOT, 'apps/web/recover.html'), join(DIST, 'recover.html'));
   // Browsers ask for icons at the root whatever the page says (Safari, iOS "Add to Home Screen"):
   // without them they fall back to an icon remembered for the parent domain.
   for (const [from, to] of [
@@ -105,42 +106,68 @@ async function writePreloads() {
   const map = JSON.parse(/<script type="importmap">\s*([\s\S]*?)\s*<\/script>/.exec(html)?.[1] ?? '{"imports":{}}').imports ?? {};
   const entry = /<script type="module" src="([^"]+)"/.exec(html)?.[1];
   if (!entry) return;
-  const seen = new Set();
-  const order = [];
-  const visit = async (url) => {
-    if (seen.has(url)) return;
-    seen.add(url);
-    let code;
-    try {
-      code = await readFile(join(DIST, url), 'utf8');
-    } catch {
-      return;
+  async function dependencies(start, shared = []) {
+    const seen = new Set(shared);
+    const order = [];
+    async function visit(url) {
+      if (seen.has(url)) return;
+      seen.add(url);
+      let code;
+      try {
+        code = await readFile(join(DIST, url), 'utf8');
+      } catch {
+        return;
+      }
+      // Static imports and re-exports.
+      const specs = [...code.matchAll(/(?:^|[;\s}])(?:import|export)\s*(?:[\w*${}\s,]+?\s*from\s*)?(['"])([^'"\n]+)\1/g)].map((m) => m[2]);
+      for (const spec of specs) {
+        const target = map[spec] ?? (spec.startsWith('.') ? new URL(spec, `http://x${url}`).pathname : null);
+        if (target) await visit(target);
+      }
+      order.push(url);
     }
-    // import … from '…', export … from '…', import '…' — not import('…').
-    const specs = [...code.matchAll(/(?:^|[;\s}])(?:import|export)\s*(?:[\w*${}\s,]+?\s*from\s*)?(['"])([^'"\n]+)\1/g)].map((m) => m[2]);
-    for (const spec of specs) {
-      const target = map[spec] ?? (spec.startsWith('.') ? new URL(spec, `http://x${url}`).pathname : null);
-      if (target) await visit(target);
-    }
-    if (url !== entry) order.push(url);
-  };
-  await visit(entry);
+    await visit(start);
+    return order;
+  }
+  const order = await dependencies(entry);
+  order.pop(); // The entry already has a script tag.
+  const home = await dependencies('/packages/editor/src/home-entry.js', order);
+  const editor = await dependencies('/packages/editor/src/app.js', order);
+  const preview = await dependencies('/packages/editor/src/prototype/standalone.js', order);
+  const userTest = await dependencies('/packages/editor/src/prototype/test-run.js', order);
   const links = order.map((u) => `    <link rel="modulepreload" href="${u}" />`).join('\n');
-  html = html.replace('</head>', `${links}\n  </head>`);
+  // Start the selected route's graph in parallel, including on a cold direct link.
+  const routePreloads = `<script>
+    (() => {
+      const params = new URLSearchParams(location.search);
+      const modules = params.has('test') ? ${JSON.stringify(userTest)}
+        : params.has('present') ? ${JSON.stringify(preview)}
+        : params.get('file') || params.has('new') ? ${JSON.stringify(editor)}
+        : ${JSON.stringify(home)};
+      for (const href of modules) {
+        const link = document.createElement('link');
+        link.rel = 'modulepreload';
+        link.href = href;
+        document.head.append(link);
+      }
+    })();
+  </script>`;
+  html = html.replace('</head>', `${links}\n    ${routePreloads}\n  </head>`);
   await writeFile(index, html);
   console.log(`Предзагрузка: модулей на старте — ${order.length}`);
 }
 
 /**
- * The service worker (offline start): it keeps every file of this build, so
- * the editor opens without a network. Its version is a hash of the build: a
- * new deploy is a new worker, which replaces the old files.
+ * The service worker keeps an offline copy of the build. Individual digests
+ * let the next worker copy unchanged assets into its own versioned cache.
  */
 async function writeServiceWorker() {
   const files = [];
   const hash = createHash('sha256');
   async function* all(dir) {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name, 'en'));
+    for (const entry of entries) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) yield* all(full);
       else yield full;
@@ -149,17 +176,23 @@ async function writeServiceWorker() {
   for await (const file of all(DIST)) {
     const rel = relative(DIST, file).split('\\').join('/');
     if (rel === 'sw.js') continue;
-    hash.update(rel).update(await readFile(file));
+    const digest = createHash('sha256').update(await readFile(file)).digest('hex');
+    hash.update(JSON.stringify([rel, digest]));
     // Font files for OpenType features and outlines (TTF, ~1 MB each) are fetched when needed, not up front.
-    if (rel.endsWith('.ttf')) continue;
-    files.push(rel === 'index.html' ? '/' : `/${rel}`);
+    if (rel.endsWith('.ttf') || rel === 'recover.html') continue;
+    // Landing illustrations and file-type previews can load when first displayed.
+    const optional = /^apps\/web\/(?:landing|new-file)\//.test(rel);
+    files.push([rel === 'index.html' ? '/' : `/${rel}`, rel.endsWith('.html') ? null : digest, optional]);
   }
-  files.sort();
-  const version = hash.digest('hex').slice(0, 12);
   const source = await readFile(join(ROOT, 'apps/web/sw.js'), 'utf8');
-  // The page names its build: an older worker seeing a newer page takes the files from the network.
+  hash.update(source);
+  const version = hash.digest('hex').slice(0, 12);
+  // A new path for every build. The previous service worker keeps files by their path and ignores
+  // ?query, so a new query would still be answered with the old script. A new path misses that cache.
   const index = join(DIST, 'index.html');
-  await writeFile(index, (await readFile(index, 'utf8')).replace('<head>', `<head>\n    <meta name="cs-build" content="${version}" />`));
+  let html = (await readFile(index, 'utf8')).replace('<head>', `<head>\n    <meta name="cs-build" content="${version}" />`);
+  html = html.replace(/"(\/(?:packages|apps)\/[^"]*)"/g, (_, url) => `"/b/${version}${url}"`);
+  await writeFile(index, html);
   await writeFile(join(DIST, 'sw.js'), source.replace("'__VERSION__'", JSON.stringify(version)).replace("'__FILES__'", JSON.stringify(files)));
 }
 

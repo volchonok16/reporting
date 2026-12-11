@@ -7,8 +7,8 @@ import type { FlowStart, NodeId, OverflowDirection, PrototypeAction, Reaction, S
 import type { Editor } from '../editor.ts';
 import { DEFAULT_OVERLAY, DEFAULT_TRANSITION, flows, isScreen, pageOf, screenOf, screens } from './model.ts';
 
-/** Right panel tab: design, prototype, or code for developers (FR-DEV). */
-export type PanelMode = 'design' | 'prototype' | 'code';
+/** Right panel tab: design, prototype, code for developers (FR-DEV), or the file's approval round. */
+export type PanelMode = 'design' | 'prototype' | 'code' | 'approval';
 
 export class PrototypeController {
   private readonly editor: Editor;
@@ -20,7 +20,8 @@ export class PrototypeController {
   }
 
   setMode(mode: PanelMode): void {
-    if (this.mode === mode) return;
+    const kind = this.editor.doc.get(this.editor.doc.rootId, 'fileKind');
+    if (this.mode === mode || (mode === 'code' && kind === 'SLIDES') || (mode === 'approval' && kind !== 'DESIGN' && kind !== 'SLIDES')) return;
     this.mode = mode;
     this.editor.events.emit('mode', mode);
     this.editor.requestOverlay();
@@ -62,7 +63,7 @@ export class PrototypeController {
       const page = pageOf(d, source);
       const from = screenOf(d, source);
       if (page && from && flows(d, page).length === 0) {
-        tx.set(page, 'flowStartingPoints', [{ nodeId: from, name: tr('Поток 1'), description: '' }]);
+        tx.set(page, 'flowStartingPoints', [{ nodeId: from, name: tr('Сценарий 1'), description: '' }]);
       }
     });
   }
@@ -160,20 +161,20 @@ export class PrototypeController {
     if (!page || !isScreen(d, screen) || this.isFlowStart(screen)) return;
     const list = this.flows(page);
     let n = list.length + 1;
-    while (list.some((f) => f.name === tr('Поток {0}', n))) n++;
-    this.editor.commit(tr('Начало потока'), (tx) => tx.set(page, 'flowStartingPoints', [...list, { nodeId: screen, name: tr('Поток {0}', n), description: '' }]));
+    while (list.some((f) => f.name === tr('Сценарий {0}', n))) n++;
+    this.editor.commit(tr('Сделать начальным экраном сценария'), (tx) => tx.set(page, 'flowStartingPoints', [...list, { nodeId: screen, name: tr('Сценарий {0}', n), description: '' }]));
   }
 
   removeFlow(screen: NodeId): void {
     const page = pageOf(this.editor.doc, screen);
     if (!page) return;
-    this.editor.commit(tr('Убрать начало потока'), (tx) => tx.set(page, 'flowStartingPoints', this.flows(page).filter((f) => f.nodeId !== screen)));
+    this.editor.commit(tr('Убрать начальный экран сценария'), (tx) => tx.set(page, 'flowStartingPoints', this.flows(page).filter((f) => f.nodeId !== screen)));
   }
 
   updateFlow(screen: NodeId, patch: Partial<Pick<FlowStart, 'name' | 'description'>>): void {
     const page = pageOf(this.editor.doc, screen);
     if (!page) return;
-    this.editor.commit(tr('Изменить поток'), (tx) => tx.set(page, 'flowStartingPoints', this.flows(page).map((f) => (f.nodeId === screen ? { ...f, ...patch } : f))));
+    this.editor.commit(tr('Изменить сценарий просмотра'), (tx) => tx.set(page, 'flowStartingPoints', this.flows(page).map((f) => (f.nodeId === screen ? { ...f, ...patch } : f))));
   }
 
   /** Where presenting starts: the selected screen, else the first flow, else the first screen of the page. */

@@ -6,7 +6,7 @@
 // backgrounds), the theme (colours, fonts). Own code, no libraries; the build
 // into a document is in import-build.ts.
 
-import type { Color, LineCap, LineHeight, SlideTransition, TextAlignH, TextAlignV, VectorPoint } from '#core';
+import type { Color, LineHeight, SlideTransition, TextAlignH, TextAlignV } from '#core';
 import { parseXml, type XmlNode } from '../svg-import.ts';
 import { emfPicture, emfToSvg } from './emf.ts';
 
@@ -25,10 +25,6 @@ export interface ImStroke {
   color: Color;
   width: number;
   dash: boolean;
-  /** PowerPoint tailEnd → начало линии. */
-  startCap: LineCap;
-  /** PowerPoint headEnd → конец линии. */
-  endCap: LineCap;
 }
 
 export interface ImRun {
@@ -55,8 +51,7 @@ export interface ImParagraph {
 export interface ImText {
   /** «Не переносить» in PowerPoint: the text keeps its lines however long. */
   noWrap?: boolean;
-  /** PowerPoint bodyPr vert: the text runs along the tall side of the box. */
-  vert?: 'vert' | 'vert270';
+  placeholder?: Ph;
   x: number;
   y: number;
   w: number;
@@ -79,10 +74,8 @@ export type ImElement =
   | ({ k: 'shape'; name: string; geom: string; radius: number; fill: ImFill; stroke: ImStroke | null; text: ImText | null; path: string | null } & Box)
   | ({ k: 'pic'; name: string; path: string; crop: Crop | null; geom: string; stroke: ImStroke | null } & Box)
   | ({ k: 'line'; name: string; x1: number; y1: number; x2: number; y2: number; stroke: ImStroke })
-  /** Elbow/curve connectors: open path in slide pixels (not a diagonal through the box). */
-  | { k: 'polyline'; name: string; points: VectorPoint[]; stroke: ImStroke }
   | { k: 'group'; name: string; children: ImElement[] }
-  | { k: 'table'; name: string; x: number; y: number; cols: number[]; rows: { h: number; cells: ({ fill: ImFill | undefined; stroke: ImStroke | null; text: ImText; span: number; rowSpan: number } | null)[] }[] }
+  | { k: 'table'; name: string; x: number; y: number; cols: number[]; rows: { h: number; cells: ({ fill: ImFill; stroke: ImStroke | null; text: ImText; span: number; rowSpan: number } | null)[] }[] }
   | ({ k: 'missing'; name: string; what: string } & Box)
   /** A Windows metafile read as vectors (emf.ts). */
   | ({ k: 'vector'; name: string; svg: string } & Box);
@@ -91,9 +84,12 @@ export interface ImSlide {
   name: string;
   background: ImFill;
   elements: ImElement[];
+  templateArtworkCount?: number;
+  masterArtworkCount?: number;
   notes: string;
   transition: SlideTransition | null;
   hidden: boolean;
+  layout?: { master: string; layout: string; name: string };
 }
 
 export interface ImDeck {
@@ -343,24 +339,6 @@ function crop(n: XmlNode | undefined): Crop | null {
   return c.l || c.t || c.r || c.b ? c : null;
 }
 
-/** PowerPoint a:headEnd / a:tailEnd type → our line ends. */
-function lineCapOf(type: string | undefined): LineCap {
-  switch ((type ?? 'none').toLowerCase()) {
-    case 'triangle':
-      return 'ARROW';
-    case 'stealth':
-      return 'REVERSED_TRIANGLE';
-    case 'diamond':
-      return 'DIAMOND';
-    case 'oval':
-      return 'CIRCLE';
-    case 'arrow':
-      return 'LINE_ARROW';
-    default:
-      return 'NONE';
-  }
-}
-
 function stroke(ctx: Ctx, ln: XmlNode | undefined, styleRef?: XmlNode): ImStroke | null {
   if (ln && kid(ln, 'noFill')) return null;
   const solid = kid(ln, 'solidFill');
@@ -368,14 +346,7 @@ function stroke(ctx: Ctx, ln: XmlNode | undefined, styleRef?: XmlNode): ImStroke
   if (!c) return null;
   const w = ln?.attrs.w ? num(ln.attrs.w) : 9525 * Math.max(1, num(styleRef?.attrs.idx, 1));
   const dash = kid(ln, 'prstDash')?.attrs.val;
-  return {
-    color: c,
-    width: Math.max(0.5, w * ctx.k),
-    dash: !!dash && dash !== 'solid',
-    // headEnd sits at the path's end; tailEnd at the start.
-    startCap: lineCapOf(kid(ln, 'tailEnd')?.attrs.type),
-    endCap: lineCapOf(kid(ln, 'headEnd')?.attrs.type),
-  };
+  return { color: c, width: Math.max(0.5, w * ctx.k), dash: !!dash && dash !== 'solid' };
 }
 
 // ---------- placement ----------
@@ -537,7 +508,6 @@ function textOf(ctx: Ctx, txBody: XmlNode | undefined, chain: XmlNode[], b: Box,
     };
   });
   const anchor = body?.attrs.anchor;
-  const vert = body?.attrs.vert === 'vert' || body?.attrs.vert === 'vert270' ? body.attrs.vert : undefined;
   const l = ins('lIns', 91440);
   const t = ins('tIns', 45720);
   return {
@@ -548,7 +518,6 @@ function textOf(ctx: Ctx, txBody: XmlNode | undefined, chain: XmlNode[], b: Box,
     anchor: anchor === 'ctr' ? 'CENTER' : anchor === 'b' ? 'BOTTOM' : 'TOP',
     paragraphs,
     ...(body?.attrs.wrap === 'none' ? { noWrap: true } : {}),
-    ...(vert ? { vert } : {}),
   };
 }
 
@@ -622,9 +591,9 @@ function readShape(ctx: Ctx, sp: XmlNode, t: Xform, inherited: boolean): ImEleme
   const defaultColor = fontColor ?? ctx.theme.colors[ctx.clrMap.tx1 ?? 'dk1'] ?? hex('000000');
   const text = textOf(ctx, kid(sp, 'txBody'), chain, b, defaultColor);
   for (const r of text?.paragraphs ?? []) for (const run of r.runs) ctx.deck.fonts.add(run.font);
-  if (prst === 'line' || prst.startsWith('straightConnector') || /^(bent|curved)Connector/i.test(prst) || prst.endsWith('Connector')) {
+  if (prst === 'line' || prst.startsWith('straightConnector') || prst.endsWith('Connector')) {
     if (!s) return null;
-    return connectorOf(name, b, s, prst, path(spPr, 'prstGeom', 'avLst'));
+    return lineOf(name, b, s);
   }
   if (!f && !s && !text) return null;
   return {
@@ -635,117 +604,29 @@ function readShape(ctx: Ctx, sp: XmlNode, t: Xform, inherited: boolean): ImEleme
     radius: prst === 'roundRect' ? (Math.min(b.w, b.h) * adj) / 100000 : 0,
     fill: f ?? null,
     stroke: s,
-    text,
+    text: text && ph ? { ...text, placeholder: ph } : text,
     path: prst === 'cust' ? customPath(kid(spPr, 'custGeom')!, b.w, b.h) : null,
   };
 }
 
-/** Adjustment values from a:avLst (adj / adj1 / adj2 / …), default 50000. */
-function adjOf(avLst: XmlNode | undefined, name: string, fallback = 50000): number {
-  const gd = kids(avLst, 'gd').find((g) => g.attrs.name === name);
-  const raw = gd?.attrs.fmla?.replace(/^val\s+/i, '');
-  return num(raw, fallback);
-}
-
-/**
- * Local path of a DrawingML connector preset inside a w×h box (OOXML
- * presetShapeDefinitions: start at top-left, first segment horizontal).
- */
-function connectorLocal(prst: string, w: number, h: number, avLst: XmlNode | undefined): VectorPoint[] | null {
-  const W = Math.max(0, w);
-  const H = Math.max(0, h);
-  if (prst === 'line' || prst.startsWith('straightConnector')) return [{ x: 0, y: 0 }, { x: W, y: H }];
-  if (prst === 'bentConnector2') return [{ x: 0, y: 0 }, { x: W, y: 0 }, { x: W, y: H }];
-  if (prst === 'bentConnector3') {
-    const x1 = (W * adjOf(avLst, 'adj1')) / 100000;
-    return [{ x: 0, y: 0 }, { x: x1, y: 0 }, { x: x1, y: H }, { x: W, y: H }];
-  }
-  if (prst === 'bentConnector4') {
-    const x1 = (W * adjOf(avLst, 'adj1')) / 100000;
-    const y2 = (H * adjOf(avLst, 'adj2')) / 100000;
-    return [{ x: 0, y: 0 }, { x: x1, y: 0 }, { x: x1, y: y2 }, { x: W, y: y2 }, { x: W, y: H }];
-  }
-  if (prst === 'bentConnector5') {
-    const x1 = (W * adjOf(avLst, 'adj1')) / 100000;
-    const y2 = (H * adjOf(avLst, 'adj2')) / 100000;
-    const x3 = (W * adjOf(avLst, 'adj3')) / 100000;
-    return [{ x: 0, y: 0 }, { x: x1, y: 0 }, { x: x1, y: y2 }, { x: x3, y: y2 }, { x: x3, y: H }, { x: W, y: H }];
-  }
-  if (prst === 'curvedConnector2') {
-    // cubicBezTo wd2 t, r hd2, r b
-    const c1 = { x: W / 2, y: 0 };
-    const c2 = { x: W, y: H / 2 };
-    const end = { x: W, y: H };
-    return [{ x: 0, y: 0, out: c1 }, { ...end, in: c2 }];
-  }
-  if (prst === 'curvedConnector3') {
-    const x2 = (W * adjOf(avLst, 'adj1')) / 100000;
-    const x1 = x2 / 2;
-    const x3 = (W + x2) / 2;
-    const y3 = (H * 3) / 4;
-    const mid = { x: x2, y: H / 2 };
-    const end = { x: W, y: H };
-    return [
-      { x: 0, y: 0, out: { x: x1, y: 0 } },
-      { ...mid, in: { x: x2, y: H / 4 }, out: { x: x2, y: y3 } },
-      { ...end, in: { x: x3, y: H } },
-    ];
-  }
-  if (prst.startsWith('curvedConnector')) {
-    // bent* fallback for curved 4/5: same elbows look better than a diagonal.
-    const bent = connectorLocal(prst.replace('curved', 'bent'), W, H, avLst);
-    return bent;
-  }
-  if (prst.endsWith('Connector') || prst.startsWith('bentConnector')) {
-    const x1 = (W * adjOf(avLst, 'adj1')) / 100000;
-    return [{ x: 0, y: 0 }, { x: x1, y: 0 }, { x: x1, y: H }, { x: W, y: H }];
-  }
-  return null;
-}
-
-/** Map a local point through flipH/flipV then rotation around the box centre. */
-function mapBoxPoint(p: VectorPoint, b: Box): VectorPoint {
-  let x = p.x;
-  let y = p.y;
-  if (b.flipH) x = b.w - x;
-  if (b.flipV) y = b.h - y;
-  x += b.x;
-  y += b.y;
-  const mapHandle = (h: { x: number; y: number } | undefined) => {
-    if (!h) return undefined;
-    let hx = h.x;
-    let hy = h.y;
-    if (b.flipH) hx = b.w - hx;
-    if (b.flipV) hy = b.h - hy;
-    return { x: hx + b.x, y: hy + b.y };
-  };
-  let out = mapHandle(p.out);
-  let inn = mapHandle(p.in);
+function lineOf(name: string, b: Box, s: ImStroke): ImElement {
+  // The line runs corner to corner of its box; flips swap the ends, then the box turns around its centre.
+  let x1 = b.x;
+  let y1 = b.y;
+  let x2 = b.x + b.w;
+  let y2 = b.y + b.h;
+  if (b.flipH) [x1, x2] = [x2, x1];
+  if (b.flipV) [y1, y2] = [y2, y1];
   if (b.rot) {
     const cx = b.x + b.w / 2;
     const cy = b.y + b.h / 2;
     const a = (b.rot * Math.PI) / 180;
-    const turn = (qx: number, qy: number) => ({
-      x: cx + (qx - cx) * Math.cos(a) - (qy - cy) * Math.sin(a),
-      y: cy + (qx - cx) * Math.sin(a) + (qy - cy) * Math.cos(a),
-    });
-    ({ x, y } = turn(x, y));
-    if (out) out = turn(out.x, out.y);
-    if (inn) inn = turn(inn.x, inn.y);
+    const turn = (x: number, y: number) => ({ x: cx + (x - cx) * Math.cos(a) - (y - cy) * Math.sin(a), y: cy + (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a) });
+    const p = turn(x1, y1);
+    const q = turn(x2, y2);
+    [x1, y1, x2, y2] = [p.x, p.y, q.x, q.y];
   }
-  return { x, y, ...(out ? { out } : {}), ...(inn ? { in: inn } : {}) };
-}
-
-function connectorOf(name: string, b: Box, s: ImStroke, prst: string, avLst: XmlNode | undefined): ImElement {
-  const local = connectorLocal(prst, b.w, b.h, avLst) ?? [{ x: 0, y: 0 }, { x: b.w, y: b.h }];
-  const points = local.map((p) => mapBoxPoint(p, b));
-  const bent = points.length > 2 || points.some((p) => p.in || p.out);
-  if (!bent && points.length >= 2) {
-    const a = points[0]!;
-    const z = points[points.length - 1]!;
-    return { k: 'line', name: name || 'Line', x1: a.x, y1: a.y, x2: z.x, y2: z.y, stroke: s };
-  }
-  return { k: 'polyline', name: name || 'Connector', points, stroke: s };
+  return { k: 'line', name: name || 'Line', x1, y1, x2, y2, stroke: s };
 }
 
 function readPic(ctx: Ctx, pic: XmlNode, t: Xform): ImElement | null {
@@ -792,15 +673,14 @@ function readGraphicFrame(ctx: Ctx, gf: XmlNode, t: Xform): ImElement | null {
         const w = cols[i] ?? 0;
         const cx = x;
         x += w;
-        if (tc.attrs.hMerge === '1' || tc.attrs.vMerge === '1') return null;
+        if (trueAttr(tc.attrs.hMerge) || trueAttr(tc.attrs.vMerge)) return null;
         const span = Math.max(1, num(tc.attrs.gridSpan, 1));
         const width = cols.slice(i, i + span).reduce((a, v) => a + v, 0);
         const tcPr = kid(tc, 'tcPr');
         const cellBox: Box = { x: cx, y: 0, w: width, h: hgt, rot: 0, flipH: false, flipV: false };
         const text = textOf(ctx, kid(tc, 'txBody'), ctx.txStyles.other, cellBox, ctx.theme.colors[ctx.clrMap.tx1 ?? 'dk1'] ?? hex('000000')) ?? { x: cx, y: 0, w: width, h: hgt, anchor: 'TOP' as const, paragraphs: [] };
         const border = ['lnB', 'lnT', 'lnL', 'lnR'].map((k) => stroke(ctx, kid(tcPr, k))).find(Boolean) ?? null;
-        // undefined: PowerPoint's default white cell. null: an explicit noFill, which must stay transparent.
-        return { fill: fill(ctx, tcPr, ctx.part), stroke: border, text, span, rowSpan: Math.max(1, num(tc.attrs.rowSpan, 1)) };
+        return { fill: fill(ctx, tcPr, ctx.part) ?? null, stroke: border, text, span, rowSpan: Math.max(1, num(tc.attrs.rowSpan, 1)) };
       });
       return { h: hgt, cells };
     });
@@ -824,8 +704,7 @@ function readTree(ctx: Ctx, nodes: XmlNode[], t: Xform, inherited: boolean): ImE
         const spPr = kid(n, 'spPr');
         const b = box(kid(spPr, 'xfrm'), t);
         const s = stroke(ctx, kid(spPr, 'ln'), path(n, 'style', 'lnRef'));
-        const prst = path(spPr, 'prstGeom')?.attrs.prst ?? 'straightConnector1';
-        if (b && s) el = connectorOf(path(n, 'nvCxnSpPr', 'cNvPr')?.attrs.name ?? 'Line', b, s, prst, path(spPr, 'prstGeom', 'avLst'));
+        if (b && s) el = lineOf(path(n, 'nvCxnSpPr', 'cNvPr')?.attrs.name ?? 'Line', b, s);
         break;
       }
       case 'pic':
@@ -906,9 +785,17 @@ function transitionOf(slideXml: XmlNode): SlideTransition | null {
 
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml', tif: 'image/tiff', tiff: 'image/tiff' };
 
+function trueAttr(value: string | undefined): boolean {
+  return value === '1' || value === 'true';
+}
+
+function falseAttr(value: string | undefined): boolean {
+  return value === '0' || value === 'false';
+}
+
 /** Reads the unpacked package: every slide in the order of the presentation. */
 export function readPptx(files: Map<string, Uint8Array>): ImDeck {
-  const pres = readPart(files, 'ppt/presentation.xml') ?? readPart(files, 'clipboard/presentation.xml');
+  const pres = readPart(files, 'ppt/presentation.xml');
   if (!pres) throw new Error('not a presentation');
   const presRoot = kid(pres.xml, 'presentation');
   const size = kid(presRoot, 'sldSz');
@@ -932,9 +819,13 @@ export function readPptx(files: Map<string, Uint8Array>): ImDeck {
     const master = masterRel ? readPart(files, masterRel.target) : null;
     const masterRoot = master ? kid(master.xml, 'sldMaster') : undefined;
     const theme = readTheme(files, master);
-    const clrMap = { ...(kid(masterRoot, 'clrMap')?.attrs ?? { bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2' }) };
-    const over = path(slide.xml.children.find((c) => local(c) === 'sld'), 'clrMapOvr', 'overrideClrMapping');
-    if (over) Object.assign(clrMap, over.attrs);
+    const sld = kid(slide.xml, 'sld');
+    const layoutRoot = layout ? kid(layout.xml, 'sldLayout') : undefined;
+    const masterMap = kid(masterRoot, 'clrMap')?.attrs ?? { bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2' };
+    const layoutMap = { ...masterMap, ...path(layoutRoot, 'clrMapOvr', 'overrideClrMapping')?.attrs };
+    const slideMapping = kid(sld, 'clrMapOvr');
+    const clrMap = kid(slideMapping, 'masterClrMapping') ? { ...masterMap } :
+      { ...layoutMap, ...kid(slideMapping, 'overrideClrMapping')?.attrs };
     const tx = kid(masterRoot, 'txStyles');
     const ctx: Ctx = {
       files,
@@ -949,22 +840,24 @@ export function readPptx(files: Map<string, Uint8Array>): ImDeck {
       slideNumber: deck.slides.length + 1,
     };
     const t = IDENTITY(k);
-    const sld = slide.xml.children.find((c) => local(c) === 'sld');
-    const layoutRoot = layout?.xml.children.find((c) => local(c) === 'sldLayout');
     const elements: ImElement[] = [];
     // What the master and the layout draw themselves (logos, bars), unless a slide or layout hides it.
-    if (master && sld?.attrs.showMasterSp !== '0' && layoutRoot?.attrs.showMasterSp !== '0') elements.push(...readTree({ ...ctx, part: master }, spTreeOf(master.xml), t, true));
-    if (layout && sld?.attrs.showMasterSp !== '0') elements.push(...readTree({ ...ctx, part: layout }, spTreeOf(layout.xml), t, true));
+    if (master && !falseAttr(sld?.attrs.showMasterSp) && !falseAttr(layoutRoot?.attrs.showMasterSp)) elements.push(...readTree({ ...ctx, part: master, clrMap: masterMap }, spTreeOf(master.xml), t, true));
+    const masterArtworkCount = elements.length;
+    if (layout && !falseAttr(sld?.attrs.showMasterSp)) elements.push(...readTree({ ...ctx, part: layout, clrMap: layoutMap }, spTreeOf(layout.xml), t, true));
+    const templateArtworkCount = elements.length;
     elements.push(...readTree(ctx, spTreeOf(slide.xml), t, false));
     let bg = background(ctx, slide);
-    if (bg === undefined) bg = background({ ...ctx, part: layout! }, layout);
-    if (bg === undefined) bg = background({ ...ctx, part: master! }, master);
+    if (bg === undefined) bg = background({ ...ctx, part: layout!, clrMap: layoutMap }, layout);
+    if (bg === undefined) bg = background({ ...ctx, part: master!, clrMap: masterMap }, master);
     const name = (() => {
       const titleEl = elements.find((e) => e.k === 'shape' && e.text && /title|заголов/i.test(e.name));
       const text = titleEl && titleEl.k === 'shape' ? titleEl.text!.paragraphs.map((p) => p.runs.map((r) => r.text).join('')).join(' ').trim() : '';
       return text.replace(/\s+/g, ' ').slice(0, 60);
     })();
-    deck.slides.push({ name, background: bg ?? { type: 'solid', color: hex('FFFFFF') }, elements, notes: textOfNotes(files, slide), transition: transitionOf(slide.xml), hidden: sld?.attrs.show === '0' });
+    deck.slides.push({ name, masterArtworkCount, templateArtworkCount, background: bg ?? { type: 'solid', color: hex('FFFFFF') }, elements, notes: textOfNotes(files, slide), transition: transitionOf(slide.xml), hidden: falseAttr(sld?.attrs.show),
+      ...(layout && master ? { layout: { master: master.path, layout: layout.path, name: kid(layoutRoot, 'cSld')?.attrs.name || layoutRoot?.attrs.type || 'Layout' } } : {}),
+    });
   }
   // The pictures the slides use.
   const used = new Set<string>();

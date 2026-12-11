@@ -1,17 +1,20 @@
-// «Прототип → Тестирование на людях…» (as Maze, Lyssna): tests of the file on the left; on the right either
+// «Прототип → Юзабилити-тесты…» (as Maze, Lyssna): tests of the file on the left; on the right either
 // a new test (tasks: what to do, the start screen, the goal screen) or a test's results — its link, how many
 // reached the goal, the usual time, taps that hit nothing, where people stopped, the common ways through and
 // a heat map of taps over each screen. The prototype of a test is the file as it was when the test was made.
 
 import { apply } from '#geometry';
-import { deserialize, locale, plural, tr, type Document, type NodeId } from '#core';
+import { deserialize, lang, locale, plural, tr, type Document, type NodeId } from '#core';
 import { SceneGraph, type Canvas2DRenderer } from '#render';
 import { CloudError, userTests, type TestSession, type UserTestInfo } from '../cloud.ts';
 import { shownPageBackground, type Editor } from '../editor.ts';
 import { screens } from '../prototype/model.ts';
-import { taskStats, tapsOn } from '../prototype/test-stats.ts';
+import { resultsOf, taskStats, tapsOn, type TaskStats } from '../prototype/test-stats.ts';
+import { askAiText } from '../ai-text.ts';
+import type { TestInsight } from '../../../core/src/ai-actions.ts';
 import { askConfirm } from './dialog.ts';
-import { h, icon, skeletonRows } from './dom.ts';
+import { AiTransferCancelled } from './ai-transfer.ts';
+import { h, icon, skeletonRows, sparkles } from './dom.ts';
 
 export interface UserTestsHost {
   editor: Editor;
@@ -24,6 +27,55 @@ const percent = (part: number, whole: number) => (whole ? `${Math.round((part / 
 const seconds = (ms: number | null) => (ms === null ? '—' : ms < 60_000 ? tr('{0} с', (ms / 1000).toLocaleString(locale(), { maximumFractionDigits: ms < 10_000 ? 1 : 0 })) : tr('{0} мин {1} с', Math.floor(ms / 60_000), Math.round((ms % 60_000) / 1000)));
 const answers = (n: number) => `${n} ${plural(n, tr('ответ'), tr('ответа'), tr('ответов'))}`;
 const message = (error: unknown) => (error instanceof CloudError || error instanceof Error ? error.message : String(error));
+
+function summaryPanel(task: string, stats: TaskStats, sessions: TestSession[], taskId: string, nameOf: (id: string) => string): HTMLElement {
+  const total = tr('Всего: {0}. Дошли: {1}, сдались: {2}, ушли: {3}. Нажатий мимо: {4}.', stats.total, stats.done, stats.gaveup, stats.left, stats.misses === null ? '—' : percent(stats.misses, 1));
+  const stops = stats.stops.map(({ screen, n }) => `${nameOf(screen)} (${n})`).join(', ');
+  const outcomes = { done: tr('дошёл до цели'), gaveup: tr('сдался'), left: tr('ушёл') };
+  const observations = resultsOf(sessions, taskId);
+  const sample = Math.min(observations.length, 12);
+  const evidence = [
+    { label: tr('Общие показатели'), text: total },
+    ...(stops ? [{ label: tr('Где бросили'), text: stops }] : []),
+    ...Array.from({ length: sample }, (_, i) => {
+      const index = Math.floor(i * observations.length / sample);
+      const row = observations[index]!;
+      const path = row.path.filter((screen, j, all) => screen !== all[j - 1]).slice(0, 6).map(nameOf).join(' → ');
+      return { label: tr('Ответ {0}', index + 1), text: [outcomes[row.outcome], seconds(row.ms), path].filter(Boolean).join(' · ') };
+    }),
+  ].map((row, i) => ({ ...row, id: String(i) }));
+  const output = h('div', { class: 'magic-test-output', role: 'status' });
+  const button = h('button', { class: 'text-button', type: 'button' }, sparkles(15), tr('Собрать сводку ИИ'));
+  button.addEventListener('click', async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    output.textContent = tr('Собираю выводы по тесту…');
+    try {
+      const { findings } = await askAiText<{ findings: TestInsight[] }>({
+        task: 'testSummary', lang, context: task.slice(0, 100),
+        items: evidence.map(({ id, text }) => ({ id, text: text.slice(0, 180) })),
+      });
+      if (!output.isConnected) return;
+      if (!findings.length) {
+        output.textContent = tr('Пока недостаточно данных для вывода.');
+        return;
+      }
+      output.replaceChildren(h('ol', { class: 'magic-result-list' }, ...findings.map(({ text, ids }) => h('li', {},
+        h('p', {}, text),
+        h('details', {}, h('summary', {}, tr('Показать основание')), h('ul', {}, ...ids.map((id) => {
+          const row = evidence[Number(id)]!;
+          return h('li', {}, h('strong', {}, row.label), ` · ${row.text}`);
+        }))),
+      ))));
+    } catch (error) {
+      if (error instanceof AiTransferCancelled) output.replaceChildren();
+      else output.replaceChildren(h('p', { class: 'dialog-error' }, message(error)));
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return h('section', { class: 'magic-test-summary' }, button, output);
+}
 
 /** Heat colours from cold to hot; the alpha of the sum picks one. */
 const RAMP: [number, number, number][] = [
@@ -121,8 +173,8 @@ export class UserTestsView {
     const close = h('button', { class: 'icon-button', type: 'button', title: tr('Закрыть (Esc)'), 'aria-label': tr('Закрыть'), onclick: () => this.close() }, icon('close'));
     this.overlay = h(
       'div',
-      { class: 'versions-view utests-view', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Тестирование на людях') },
-      h('header', { class: 'versions-header' }, h('h2', {}, tr('Тестирование на людях')), h('span', { class: 'crop-spacer' }), close),
+      { class: 'versions-view utests-view', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Юзабилити-тесты') },
+      h('header', { class: 'versions-header' }, h('h2', {}, tr('Юзабилити-тесты')), h('span', { class: 'crop-spacer' }), close),
       h('div', { class: 'versions-body' }, this.list, this.main),
     );
     this.overlay.addEventListener('keydown', (e) => {
@@ -240,7 +292,7 @@ export class UserTestsView {
       h('label', { class: 'dialog-field' }, h('span', {}, tr('Название')), name),
       rows,
       h('button', { class: 'text-button utests-add', type: 'button', onclick: () => addRow() }, icon('plus'), tr('Задание')),
-      h('p', { class: 'hint' }, tr('Прототип сохранится таким, как сейчас: правки файла тест не изменят.')),
+      h('p', { class: 'hint' }, tr('Любой, у кого есть ссылка на открытый тест, получит снимок текущей страницы. Последующие правки файла тест не изменят.')),
       error,
       h('div', { class: 'utests-actions' }, create),
     );
@@ -372,6 +424,7 @@ export class UserTestsView {
       h('p', { class: 'utests-task-text' }, task.text, h('span', { class: 'utests-goal' }, ` · «${nameOf(task.start)}» → «${task.goals.map(nameOf).join('», «')}»`)),
       s.total ? tiles : h('p', { class: 'hint' }, tr('Ответов пока нет. Отправьте ссылку людям.')),
       ...facts,
+      ...(s.total ? [summaryPanel(task.text, s, sessions, task.id, nameOf)] : []),
       h('div', { class: 'versions-tools' }, select, h('label', { class: 'checkbox' }, missesOnly, h('span', {}, tr('Только мимо'))), h('span', { class: 'crop-spacer' }), count),
       canvas,
     );

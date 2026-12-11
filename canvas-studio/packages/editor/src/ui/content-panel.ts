@@ -72,6 +72,7 @@ export class ContentPanel {
   private readonly cursor = new Map<string, number>();
   /** The set whose values are open (▸). */
   private open: string | null = null;
+  private opener: HTMLElement | null = null;
   /** The form of a new or edited own set. */
   private editing: { id: string | null } | null = null;
 
@@ -85,24 +86,38 @@ export class ContentPanel {
     });
     this.search.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Escape') this.close();
-      // Enter fills with the first set found.
-      if (e.key === 'Enter') {
-        const first = this.entries()[0];
-        if (first) void this.apply(first);
+      if (e.key === 'Escape') this.close(true);
+      if (e.key === 'Enter' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        this.list.querySelector<HTMLButtonElement>('.cr-fill')?.focus();
       }
     });
     this.chips = h('div', { class: 'ip-cats', role: 'tablist', 'aria-label': tr('Разделы контента') });
+    this.chips.addEventListener('keydown', (e) => {
+      const tabs = [...this.chips.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+      const at = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      if (at < 0) return;
+      const next = e.key === 'ArrowRight' ? (at + 1) % tabs.length
+        : e.key === 'ArrowLeft' ? (at + tabs.length - 1) % tabs.length
+        : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+      if (next < 0) return;
+      e.preventDefault();
+      tabs[next]?.focus();
+      tabs[next]?.click();
+    });
     this.list = h('div', { class: 'cr-list', role: 'list' });
-    this.status = h('span', { class: 'fp-hint cr-status' });
+    this.status = h('p', { class: 'fp-hint cr-status', role: 'status' });
     const head = h(
-      'div',
-      { class: 'ip-head' },
-      icon('search', 14),
-      this.search,
-      h('button', { class: 'icon-button', type: 'button', title: tr('Закрыть (Esc)'), 'aria-label': tr('Закрыть'), onclick: () => this.close() }, icon('close')),
+      'header',
+      { class: 'cr-header' },
+      h('h2', {}, tr('Наборы данных')),
+      h('button', { class: 'icon-button', type: 'button', title: tr('Закрыть (Esc)'), 'aria-label': tr('Закрыть'), onclick: () => this.close(true) }, icon('close')),
     );
-    this.el = h('div', { class: 'frame-presets icons-panel content-panel', role: 'dialog', 'aria-label': tr('Контент'), hidden: true }, head, this.chips, this.list, this.optionsRow());
+    this.el = h('div', { class: 'frame-presets icons-panel content-panel', role: 'dialog', 'aria-label': tr('Наборы данных'), hidden: true }, head, h('div', { class: 'ip-head cr-search' }, icon('search', 14), this.search), this.chips, this.list, this.optionsRow());
+    this.el.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') this.close(true);
+    });
     window.addEventListener('resize', () => this.place());
     document.addEventListener('pointerdown', (e) => {
       const t = e.target as Node | null;
@@ -115,8 +130,9 @@ export class ContentPanel {
 
   toggle(): void {
     if (this.editor.doc.readOnly) return;
-    this.el.hidden = !this.el.hidden;
-    if (this.el.hidden) return;
+    if (!this.el.hidden) return this.close(true);
+    this.opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.el.hidden = false;
     this.fillChips();
     this.fill();
     this.place();
@@ -128,9 +144,11 @@ export class ContentPanel {
     });
   }
 
-  close(): void {
+  close(restoreFocus = false): void {
     this.el.hidden = true;
     this.editing = null;
+    if (restoreFocus) this.opener?.focus({ preventScroll: true });
+    this.opener = null;
   }
 
   // ---------- the sets ----------
@@ -159,12 +177,14 @@ export class ContentPanel {
     this.chips.replaceChildren(
       ...CATEGORIES().map(([value, label]) => {
         const on = value === this.category;
-        const b = h('button', { class: `fp-group${on ? ' on' : ''}`, type: 'button', role: 'tab', 'aria-selected': String(on) }, h('span', {}, label));
+        const b = h('button', { class: `fp-group${on ? ' on' : ''}`, type: 'button', role: 'tab', tabindex: on ? 0 : -1, 'aria-selected': String(on) }, h('span', {}, label));
         b.addEventListener('click', () => {
+          const restoreFocus = document.activeElement === b;
           this.category = value;
           this.editing = null;
           this.fillChips();
           this.fill();
+          if (restoreFocus) this.chips.querySelector<HTMLButtonElement>('[aria-selected=true]')?.focus();
         });
         return b;
       }),
@@ -194,19 +214,23 @@ export class ContentPanel {
   private row(entry: Entry): HTMLElement {
     const { set } = entry;
     const sample = h('span', { class: 'cr-sample' });
-    if (set.kind === 'text') sample.textContent = set.items(this.options.lang).slice(0, 3).join(' · ');
+    if (set.kind === 'text') {
+      const example = set.items(this.options.lang).slice(0, 3).join(' · ');
+      sample.append(h('span', { class: 'cr-example', title: example }, example));
+    }
     else sample.append(...this.thumbs(entry, 4));
-    const fillButton = h('button', { class: 'cr-fill', type: 'button', title: tr('Заполнить выделенное'), draggable: 'true' }, h('span', { class: 'cr-name' }, set.name), sample);
+    const fillButton = h('button', { class: 'cr-fill', type: 'button', 'aria-label': tr('Вставить из набора «{0}»', set.name), draggable: 'true' }, h('span', { class: 'cr-description' }, h('span', { class: 'cr-name' }, set.name), sample), h('span', { class: 'cr-insert', 'aria-hidden': 'true' }, icon('plus', 12), tr('Вставить')));
     fillButton.addEventListener('click', () => void this.apply(entry));
     fillButton.addEventListener('dragstart', (e) => {
       e.dataTransfer?.setData(CONTENT_DRAG_TYPE, set.id);
       if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy';
     });
     const opened = this.open === set.id;
-    const more = h('button', { class: 'icon-button cr-more', type: 'button', title: opened ? tr('Скрыть значения') : tr('Показать значения'), 'aria-label': tr('Значения набора'), 'aria-expanded': String(opened) }, icon(opened ? 'chevronDown' : 'chevronRight', 14));
+    const more = h('button', { class: 'icon-button cr-more', type: 'button', title: opened ? tr('Скрыть значения') : tr('Показать значения'), 'aria-label': tr('Значения набора «{0}»', set.name), 'aria-expanded': String(opened) }, icon(opened ? 'chevronDown' : 'chevronRight', 14));
     more.addEventListener('click', () => {
       this.open = opened ? null : set.id;
       this.fill();
+      [...this.list.querySelectorAll<HTMLButtonElement>('.cr-more')].find((button) => button.getAttribute('aria-label') === more.getAttribute('aria-label'))?.focus();
     });
     const tools: HTMLElement[] = [];
     if (entry.own) {
@@ -258,10 +282,10 @@ export class ContentPanel {
     if (this.el.hidden) return;
     const texts = contentTargets(this.editor, 'text').length;
     const shapes = contentTargets(this.editor, 'image').length;
-    if (!this.editor.selection.length) this.status.textContent = tr('Ничего не выделено, щелчок добавит новый слой');
+    if (!this.editor.selection.length) this.status.textContent = tr('Вставка создаст новый слой');
     else if (texts || shapes)
-      this.status.textContent = [texts ? `${texts} ${plural(texts, tr('текст'), tr('текста'), tr('текстов'))}` : '', shapes ? `${shapes} ${plural(shapes, tr('фигура'), tr('фигуры'), tr('фигур'))}` : ''].filter(Boolean).join(', ') + tr(' — заполнятся по щелчку');
-    else this.status.textContent = tr('В выделении нет текстов и фигур, щелчок добавит новый слой');
+      this.status.textContent = [texts ? `${texts} ${plural(texts, tr('текст'), tr('текста'), tr('текстов'))}` : '', shapes ? `${shapes} ${plural(shapes, tr('фигура'), tr('фигуры'), tr('фигур'))}` : ''].filter(Boolean).join(', ') + tr(' в выделении — будут заполнены');
+    else this.status.textContent = tr('В выделении нет подходящих слоёв. Вставка создаст новый слой.');
   }
 
   /**
@@ -427,9 +451,11 @@ export class ContentPanel {
     });
     return h(
       'div',
-      { class: 'ip-look' },
-      h('label', { class: 'ip-field' }, shuffle, h('span', {}, tr('Вперемешку'))),
-      h('label', { class: 'ip-field' }, h('span', {}, tr('Язык')), language),
+      { class: 'cr-footer' },
+      h('div', { class: 'cr-settings' },
+        h('label', { class: 'ip-field' }, h('span', {}, tr('Язык данных')), language),
+        h('label', { class: 'ip-field' }, shuffle, h('span', {}, tr('Случайный порядок'))),
+      ),
       this.status,
     );
   }

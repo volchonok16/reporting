@@ -26,10 +26,12 @@ function detect(): Lang {
 
 export let lang: Lang = detect();
 
-/** For tests: switch the language without a page reload. */
-export function setLangForTests(next: Lang): void {
+/** Share the current UI language with an environment without local storage, such as a worker. */
+export function setEnvironmentLanguage(next: Lang): void {
   lang = next;
 }
+
+export const setLangForTests = setEnvironmentLanguage;
 
 /** The macOS app (apps/macos): its pages live at simmetrika://app. */
 export let inMacApp = globalThis.location?.protocol === 'simmetrika:';

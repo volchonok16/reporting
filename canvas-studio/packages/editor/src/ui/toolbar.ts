@@ -68,19 +68,22 @@ const TOOL_GROUPS: ToolGroup[] = [
     kind: 'flyout',
     label: tr('Фигуры'),
     tools: [
-      { id: 'rectangle', icon: 'rectangle', label: tr('Прямоугольник'), command: 'tool.rectangle' },
-      { id: 'ellipse', icon: 'ellipse', label: tr('Эллипс'), command: 'tool.ellipse' },
-      { id: 'polygon', icon: 'polygon', label: tr('Многоугольник'), command: 'tool.polygon' },
-      { id: 'star', icon: 'star', label: tr('Звезда'), command: 'tool.star' },
-      { id: 'line', icon: 'line', label: tr('Линия'), command: 'tool.line' },
-      { id: 'arrow', icon: 'arrow', label: tr('Стрелка'), command: 'tool.arrow' },
-      { id: null, icon: 'image', label: tr('Изображение…'), command: 'tool.image' },
-      { id: null, icon: 'imageTiles', label: tr('Большое изображение…'), command: 'tool.bigImage' },
-      { id: null, icon: 'blob', label: tr('Клякса…'), command: 'design.blob' },
-      { id: null, icon: 'waves', label: tr('Волны…'), command: 'design.waves' },
-      { id: null, icon: 'table', label: tr('Таблица…'), command: 'design.table' },
-      { id: null, icon: 'backdrop', label: tr('Градиентный фон…'), command: 'design.backdrop' },
-      { id: null, icon: 'doodle', label: tr('Каракули…'), command: 'design.doodle' },
+      { id: 'rectangle', icon: 'rectangle', label: tr('Прямоугольник'), section: tr('Базовые фигуры'), command: 'tool.rectangle' },
+      { id: 'ellipse', icon: 'ellipse', label: tr('Эллипс'), section: tr('Базовые фигуры'), command: 'tool.ellipse' },
+      { id: 'polygon', icon: 'polygon', label: tr('Многоугольник'), section: tr('Базовые фигуры'), command: 'tool.polygon' },
+      { id: 'star', icon: 'star', label: tr('Звезда'), section: tr('Базовые фигуры'), command: 'tool.star' },
+      { id: 'line', icon: 'line', label: tr('Линия'), section: tr('Линии и стрелки'), command: 'tool.line' },
+      { id: 'arrow', icon: 'arrow', label: tr('Стрелка'), section: tr('Линии и стрелки'), command: 'tool.arrow' },
+      { id: null, icon: 'image', label: tr('Изображение…'), section: tr('Изображения'), command: 'tool.image' },
+      { id: null, icon: 'imageTiles', label: tr('Большое изображение…'), section: tr('Изображения'), command: 'tool.bigImage' },
+      { id: null, icon: 'blob', label: tr('Клякса…'), section: tr('Дополнительные инструменты'), command: 'design.blob' },
+      { id: null, icon: 'waves', label: tr('Волны…'), section: tr('Дополнительные инструменты'), command: 'design.waves' },
+      { id: null, icon: 'table', label: tr('Таблица…'), section: tr('Дополнительные инструменты'), command: 'design.table' },
+      { id: null, icon: 'backdrop', label: tr('Градиентный фон…'), section: tr('Дополнительные инструменты'), command: 'design.backdrop' },
+      { id: null, icon: 'doodle', label: tr('Каракули…'), section: tr('Дополнительные инструменты'), command: 'design.doodle' },
+      { id: null, icon: 'dots', label: tr('Точки…'), section: tr('Дополнительные инструменты'), command: 'design.dots' },
+      { id: null, icon: 'rays', label: tr('Лучи…'), section: tr('Дополнительные инструменты'), command: 'design.rays' },
+      { id: null, icon: 'pattern', label: tr('Узоры…'), section: tr('Дополнительные инструменты'), command: 'design.patterns' },
     ],
   },
   {
@@ -102,10 +105,10 @@ const TOOL_GROUPS: ToolGroup[] = [
     kind: 'flyout',
     label: tr('Импорт'),
     tools: [
-      { id: null, icon: 'import', label: tr('Файл Симметрики (.csdoc.json)'), command: 'file.importNative' },
-      { id: null, icon: 'import', label: tr('Импорт HTML: страница → слои'), command: 'file.importHtml' },
-      { id: null, icon: 'import', label: tr('Импорт из Figma (.fig)'), command: 'file.importFig' },
-      { id: null, icon: 'import', label: tr('Импорт PowerPoint (.pptx)'), command: 'file.importPptx' },
+      { id: null, icon: 'page', label: tr('Файл Симметрики (.csdoc.json)'), command: 'file.importNative' },
+      { id: null, icon: 'code', label: tr('Импорт HTML: страница → слои'), command: 'file.importHtml' },
+      { id: null, icon: 'component', label: tr('Импорт из Figma (.fig)'), command: 'file.importFig' },
+      { id: null, icon: 'slides', label: tr('Импорт PowerPoint (.pptx)'), command: 'file.importPptx' },
     ],
   },
 ];
@@ -152,7 +155,7 @@ const BOARD_TOOL_GROUPS: ToolGroup[] = [
 ];
 
 /** offline: no connection, the changes wait and go once it is back (not an error: nothing is lost). */
-export type SaveState = 'saved' | 'saving' | 'error' | 'unsaved' | 'offline';
+export type SaveState = 'connecting' | 'saved' | 'saving' | 'error' | 'unsaved' | 'offline' | 'offline-saved';
 
 export class Toolbar {
   readonly el: HTMLElement;
@@ -166,16 +169,28 @@ export class Toolbar {
     return this.toolButtons.get(id);
   }
   private readonly zoomLabel: HTMLButtonElement;
+  private readonly inspectorZoom: HTMLButtonElement;
+  private readonly inspectorShare: HTMLButtonElement;
+  private readonly inspectorPeers: HTMLElement;
+  get inspectorControls(): { people: HTMLElement; share: HTMLButtonElement; zoom: HTMLButtonElement } {
+    return { people: this.inspectorPeers, share: this.inspectorShare, zoom: this.inspectorZoom };
+  }
+  selfPresence: { name: string; color?: string } | null = null;
   private readonly fileName: HTMLInputElement;
+  readonly showLeftButton: HTMLButtonElement;
+  private readonly showRightButton: HTMLButtonElement;
+  private readonly leftActions: HTMLElement;
+  private readonly historyActions: HTMLElement;
   /** Opens the file list; set by the app. */
   onFiles: () => void = () => {};
   /** Back to the home screen (file browser); set by the app. */
   onHome: () => void = () => {};
+  onRetrySave: () => void = () => {};
   /** Brings the folded right panel back (the button shows only while it is folded). */
   onShowRight: () => void = () => {};
   /** The layers panel: brought back, or (a narrow window, a tablet upright) opened over the canvas. */
   onShowLeft: () => void = () => {};
-  /** Opens the account menu at a point; set by the app. */
+  /** Opens the account menu at a point; set by the app (reporting SSO). */
   onAccount: (x: number, y: number) => void = () => {};
   /** Files are kept on the server (changes the save status wording). */
   cloud = false;
@@ -183,12 +198,11 @@ export class Toolbar {
   onMainMenu: (x: number, y: number) => void = () => {};
   /** Opens the "Share" dialog; set by the app. */
   onShare: () => void = () => {};
-  /** Opens the help; set by the app. */
-  onHelp: () => void = () => {};
   /** A collaborator's avatar was clicked: follow them (again — stop); set by the app. */
   onPeer: (id: string) => void = () => {};
   private readonly account: HTMLButtonElement;
   private readonly status: HTMLElement;
+  private readonly retrySave: HTMLButtonElement;
   private readonly share: HTMLButtonElement;
   private readonly peers: HTMLElement;
   private readonly viewOnly: HTMLElement;
@@ -236,9 +250,8 @@ export class Toolbar {
     // Smart actions (✦): the last group of the dock; hidden for viewers, as the drawing tools.
     this.commands = commands;
     const smartKey = shortcut('smart.open');
-    this.smartButton = h('button', { class: 'tool-button smart-button', type: 'button', title: smartKey ? tr('Умные действия ({0})', smartKey) : tr('Умные действия'), 'aria-label': tr('Умные действия'), 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => this.toggleSmart() }, sparkles(20));
-    // A board has no ✦: its stickies are sorted from the bar over them (BUG-071).
-    if (!board) this.dock.append(h('span', { class: 'dock-separator smart-separator', 'aria-hidden': 'true' }), this.smartButton);
+    this.smartButton = h('button', { class: 'tool-button smart-button', type: 'button', title: smartKey ? tr('Магия ({0})', smartKey) : tr('Магия'), 'aria-label': tr('Магия'), 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => this.toggleSmart() }, sparkles(18));
+    this.dock.append(h('span', { class: 'dock-separator smart-separator', 'aria-hidden': 'true' }), this.smartButton);
     // The model at work: ✦ turns until it settles.
     editor.events.on('work', () => this.smartButton.classList.toggle('busy', editor.works.size > 0));
     this.undoButton = h('button', { class: 'icon-button', type: 'button', title: tr('Отменить ({0})', shortcut('edit.undo')), onclick: () => editor.undo() }, icon('undo'));
@@ -254,11 +267,18 @@ export class Toolbar {
       if (v) editor.commit(tr('Переименовать файл'), (tx) => tx.set(editor.doc.rootId, 'name', v));
     });
     this.status = h('span', { class: 'save-status', role: 'status', 'aria-live': 'polite' });
-    const files = h('button', { class: 'icon-button files-button', type: 'button', title: tr('Файлы (список всех файлов)'), 'aria-label': tr('Файлы'), onclick: () => this.onFiles() }, icon('chevronDown', 14));
-    this.zoomLabel = h('button', { class: 'zoom-label canvas-zoom', type: 'button', title: tr('Масштаб: щёлкните и введите процент (вписать всё — Shift+1)') });
-    editableZoom(this.zoomLabel, () => editor.viewport.zoom, (zoom) => editor.zoomTo(zoom));
+    this.retrySave = h('button', { class: 'save-retry', type: 'button', hidden: true, 'aria-label': tr('Повторить сохранение'), onclick: () => this.onRetrySave() }, tr('Повторить'));
+    const files = h('button', { class: 'icon-button files-button', type: 'button', title: tr('Открыть список файлов'), 'aria-label': tr('Открыть список файлов'), 'aria-haspopup': 'dialog', onclick: () => this.onFiles() }, icon('chevronDown', 14));
+    this.zoomLabel = h('button', { class: 'zoom-label canvas-zoom', type: 'button', title: tr('Масштаб. Shift+1 — вписать в экран.') });
+    if (editor.doc.get(editor.doc.rootId, 'fileKind') !== 'DIAGRAM') {
+      editableZoom(this.zoomLabel, () => editor.viewport.zoom, (zoom) => editor.zoomTo(zoom), () => editor.zoomToFit());
+    }
     this.peers = h('div', { class: 'peers', 'aria-label': tr('Сейчас в файле') });
-    this.share = h('button', { class: 'text-button primary share-button', type: 'button', title: tr('Пригласить людей или открыть доступ по ссылке'), onclick: () => this.onShare() }, tr('Поделиться'));
+    this.share = h('button', { class: 'help-button share-button', type: 'button', title: tr('Пригласить людей или открыть доступ по ссылке'), 'aria-label': tr('Поделиться'), onclick: () => this.onShare() }, icon('share', 16), h('span', {}, tr('Поделиться')));
+    this.inspectorZoom = h('button', { class: 'zoom-label inspector-zoom', type: 'button', title: tr('Масштаб. Shift+1 — вписать в экран.'), 'aria-label': tr('Масштаб') });
+    editableZoom(this.inspectorZoom, () => editor.viewport.zoom, (zoom) => editor.zoomTo(zoom), () => editor.zoomToFit());
+    this.inspectorShare = h('button', { class: 'icon-button inspector-share', type: 'button', title: tr('Поделиться'), 'aria-label': tr('Поделиться'), onclick: () => this.onShare() }, icon('share', 16), h('span', {}, tr('Поделиться')));
+    this.inspectorPeers = h('div', { class: 'peers inspector-peers', 'aria-label': tr('Сейчас в файле') });
     this.viewOnly = h('span', { class: 'view-only-badge', hidden: true, title: tr('Владелец открыл вам файл только для просмотра: правки не сохраняются') }, icon('eye', 14), h('span', {}, tr('Только просмотр')));
     this.account = h('button', { class: 'account-button', type: 'button', title: tr('Аккаунт'), 'aria-label': tr('Аккаунт'), 'aria-haspopup': 'menu' }, '·');
     this.account.addEventListener('click', () => {
@@ -269,30 +289,43 @@ export class Toolbar {
     const menu: HTMLButtonElement = h('button', { class: 'icon-button', type: 'button', title: tr('Главное меню'), 'aria-label': tr('Главное меню'), 'aria-haspopup': 'menu' }, icon('menu'));
     menu.addEventListener('click', () => {
       const r = menu.getBoundingClientRect();
-      this.onMainMenu(r.left, r.bottom + 4);
+      const side = this.el.classList.contains('side-toolbar');
+      this.onMainMenu(side ? r.right + 6 : r.left, side ? r.top : r.bottom + 4);
     });
     const home = h('button', { class: 'icon-button home-button', type: 'button', title: tr('Все файлы и проекты'), 'aria-label': tr('К файлам'), onclick: () => this.onHome() }, icon('back'), h('span', {}, tr('Файлы')));
-    this.el = h(
-      'header',
-      { class: 'topbar' },
-      h('div', { class: 'topbar-left' }, home, menu, h('button', { class: 'icon-button show-left', type: 'button', title: tr('Слои и страницы'), 'aria-label': tr('Слои и страницы'), onclick: () => this.onShowLeft() }, icon('panelLeft', 16))),
-      h('div', { class: 'topbar-center' }, this.fileName, files, this.status, this.viewOnly),
-      h(
-        'div',
-        { class: 'topbar-right' },
-        this.undoButton,
-        this.redoButton,
-        this.historyButton,
+    this.showLeftButton = h('button', { class: 'icon-button show-left', type: 'button', title: tr('Слои и страницы'), 'aria-label': tr('Слои и страницы'), 'aria-expanded': 'true', onclick: () => this.onShowLeft() }, icon('panelLeft', 16), h('span', { class: 'diagram-panel-label' }, tr('Текст схемы')));
+    this.leftActions = h('div', { class: 'topbar-left' },
+      home,
+      h('span', { class: 'topbar-divider', 'aria-hidden': 'true' }),
+      menu,
+      h('span', { class: 'topbar-divider panel-toggle-divider', 'aria-hidden': 'true' }),
+      this.showLeftButton,
+      h('div', { class: 'canvas-zoom-controls editor-zoom-controls', role: 'group', 'aria-label': tr('Масштаб') },
         h('button', { class: 'icon-button canvas-zoom', type: 'button', title: tr('Отдалить ({0})', shortcut('view.zoomOut')), onclick: () => editor.zoomStep(-1) }, icon('minus')),
         this.zoomLabel,
         h('button', { class: 'icon-button canvas-zoom', type: 'button', title: tr('Приблизить ({0})', shortcut('view.zoomIn')), onclick: () => editor.zoomStep(1) }, icon('plus')),
-        this.peers,
-        this.share,
-        h('button', { class: 'help-button', type: 'button', title: tr('Справка (F1)'), 'aria-label': tr('Справка'), onclick: () => this.onHelp() }, h('span', { class: 'help-mark', 'aria-hidden': 'true' }, '?'), h('span', { class: 'help-label' }, tr('Справка'))),
-        this.account,
-        // Where the panel's own «fold» button was: the way back is in the same place, with or without a selection.
-        h('button', { class: 'icon-button show-right', type: 'button', title: tr('Показать панель свойств ({0})', shortcut('view.toggleRight')), 'aria-label': tr('Показать панель свойств'), onclick: () => this.onShowRight() }, icon('panelRight', 16)),
       ),
+    );
+    this.historyActions = h('div', { class: 'topbar-history' }, this.undoButton, this.redoButton, this.historyButton,
+      h('button', { class: 'text-button versions-button', type: 'button', 'aria-label': tr('История версий…'), title: tr('История версий…'), onclick: () => commands.get('file.versions')?.run() }, icon('branch', 16), h('span', {}, tr('Версии'))),
+    );
+    const fileHeader = h('div', { class: 'topbar-center' },
+      h('div', { class: 'file-name-wrap' },
+        h('div', { class: 'file-name-controls' },
+          this.fileName,
+          h('span', { class: 'file-name-pencil', 'aria-hidden': 'true' }, icon('pencil', 14)),
+          files,
+        ),
+        h('div', { class: 'save-status-row' }, this.status, this.retrySave),
+      ),
+      h('span', { class: 'topbar-divider', 'aria-hidden': 'true' }),
+      this.historyActions,
+      this.viewOnly,
+    );
+    this.showRightButton = h('button', { class: 'icon-button show-right', type: 'button', onclick: () => this.onShowRight() }, icon('panelRight', 16), h('span', { class: 'diagram-panel-label' }, tr('Оформление схемы')));
+    this.setRightVisible(true);
+    this.el = h('header', { class: 'topbar' }, this.leftActions, fileHeader,
+      h('div', { class: 'topbar-right' }, this.peers, this.share, this.account, this.showRightButton),
     );
     editor.events.on('tool', () => this.sync());
     // Panning and dragging fire these every frame (or more often): the bar follows once per frame.
@@ -303,17 +336,65 @@ export class Toolbar {
     this.sync();
   }
 
+  setSideLayout(side: boolean): void {
+    this.el.classList.toggle('side-toolbar', side);
+    const right = this.share.parentElement!;
+    const zoom = this.el.querySelector('.editor-zoom-controls');
+    if (side) {
+      this.leftActions.append(this.historyActions);
+      if (zoom) right.prepend(zoom);
+    } else {
+      this.viewOnly.before(this.historyActions);
+      if (zoom) this.leftActions.append(zoom);
+    }
+  }
+
+  setRightVisible(visible: boolean): void {
+    const diagram = this.editor.doc.get(this.editor.doc.rootId, 'fileKind') === 'DIAGRAM';
+    const label = diagram
+      ? visible ? tr('Скрыть оформление схемы') : tr('Показать оформление схемы')
+      : visible ? tr('Свернуть правую панель') : tr('Показать панель свойств');
+    this.showRightButton.title = label;
+    this.showRightButton.setAttribute('aria-label', label);
+    this.showRightButton.setAttribute('aria-expanded', String(visible));
+  }
+
+  setLeftVisible(visible: boolean): void {
+    const diagram = this.editor.doc.get(this.editor.doc.rootId, 'fileKind') === 'DIAGRAM';
+    const label = diagram
+      ? visible ? tr('Скрыть текст схемы') : tr('Показать текст схемы')
+      : visible ? tr('Скрыть слои и страницы') : tr('Показать слои и страницы');
+    this.showLeftButton.title = label;
+    this.showLeftButton.setAttribute('aria-label', label);
+    this.showLeftButton.setAttribute('aria-expanded', String(visible));
+  }
+
+  setZoomControls(controls: HTMLElement): void {
+    controls.classList.add('editor-zoom-controls');
+    this.el.querySelector('.editor-zoom-controls')?.replaceWith(controls);
+  }
+
+  addTopAction(button: HTMLButtonElement): void {
+    this.share.before(button);
+  }
+
+  /** Puts controls of the file (a board's timer and vote) before the people in it. */
+  addControls(el: HTMLElement): void {
+    this.peers.before(el);
+  }
+
   private flyouts: { tools: ToolEntry[]; main: HTMLButtonElement; current: ToolEntry; set: (t: ToolEntry) => void }[] = [];
 
   /** FEAT-024: one button with the last used shape and a list of all shapes. */
   private buildFlyout(group: Extract<ToolGroup, { kind: 'flyout' }>, commands: Map<string, Command>, shortcut: (id: string) => string): HTMLElement {
     const editor = this.editor;
+    const documents = group.tools.every((tool) => tool.command.startsWith('file.import'));
     let current = group.tools[0]!;
     const main = h('button', { class: 'tool-button', type: 'button' });
-    const chevron = h('button', { class: 'tool-chevron', type: 'button', title: tr('{0}: все', group.label), 'aria-label': tr('{0}: открыть список', group.label), 'aria-haspopup': 'menu' }, icon('chevronDown', 12));
+    const chevron = h('button', { class: 'tool-chevron', type: 'button', title: tr('{0}: все', group.label), 'aria-label': tr('{0}: открыть список', group.label), 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('chevronDown', 12));
     const set = (tool: ToolEntry) => {
       current = tool;
-      main.replaceChildren(toolIcon(tool, 18));
+      main.replaceChildren(documents ? icon('import', 18) : toolIcon(tool, 18));
       const key = shortcut(tool.command);
       const label = key ? `${tool.label} (${key})` : tool.label;
       main.title = label;
@@ -332,6 +413,7 @@ export class Toolbar {
       menu?.remove();
       menu = null;
       chevron.classList.remove('open');
+      chevron.setAttribute('aria-expanded', 'false');
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('keydown', onKey, true);
     };
@@ -339,10 +421,32 @@ export class Toolbar {
       if (menu && !menu.contains(e.target as Node) && !chevron.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => {
+      if (!menu?.contains(document.activeElement)) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         close();
+        chevron.focus();
+        return;
       }
+      if (e.key === 'Tab') {
+        close();
+        chevron.focus();
+        return;
+      }
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button'));
+      const at = items.findIndex((item) => item === document.activeElement);
+      let next: number;
+      switch (e.key) {
+        case 'ArrowDown': next = (at + 1) % items.length; break;
+        case 'ArrowUp': next = (at + items.length - 1) % items.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = items.length - 1; break;
+        default: return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      items[next]?.focus();
     };
     chevron.addEventListener('click', () => {
       if (menu) {
@@ -362,13 +466,14 @@ export class Toolbar {
         const active = tool.id !== null && tool === current && (tool.id === 'scale' ? editor.scaleMode : tool.id === editor.tool && !editor.scaleMode);
         const item = h(
           'button',
-          { class: `tool-flyout-item${active ? ' active' : ''}`, type: 'button', role: 'menuitem' },
+          { class: `tool-flyout-item${active ? ' active' : ''}`, type: 'button', role: 'menuitem', tabindex: -1 },
           toolIcon(tool, 16),
           h('span', { class: 'tool-flyout-label' }, tool.label),
           h('span', { class: 'tool-flyout-key' }, shortcut(tool.command)),
         );
         item.addEventListener('click', () => {
           close();
+          chevron.focus({ preventScroll: true });
           // The button shows the last chosen entry, a panel as a tool: a click on it opens that one again.
           set(tool);
           run(tool);
@@ -383,15 +488,17 @@ export class Toolbar {
       const clampX = (x: number) => Math.max(8, Math.min(window.innerWidth - mr.width - 8, x));
       const clampY = (y: number) => Math.max(8, Math.min(window.innerHeight - mr.height - 8, y));
       if (place === 'left') {
-        menu.style.left = `${r.right + 8}px`;
+        menu.style.left = `${clampX(r.right + 8)}px`;
         menu.style.top = `${clampY(r.top + r.height / 2 - mr.height / 2)}px`;
       } else {
         menu.style.left = `${clampX(r.left + r.width / 2 - mr.width / 2)}px`;
-        menu.style.top = `${place === 'top' ? r.bottom + 8 : r.top - mr.height - 8}px`;
+        menu.style.top = `${clampY(place === 'top' ? r.bottom + 8 : r.top - mr.height - 8)}px`;
       }
       chevron.classList.add('open');
+      chevron.setAttribute('aria-expanded', 'true');
       document.addEventListener('pointerdown', outside, true);
       document.addEventListener('keydown', onKey, true);
+      (menu.querySelector<HTMLButtonElement>('button.active') ?? menu.querySelector<HTMLButtonElement>('button'))?.focus();
     });
     const entry = { tools: group.tools, main, current, set };
     this.flyouts.push(entry);
@@ -424,12 +531,7 @@ export class Toolbar {
     this.dock.setAttribute('aria-orientation', place === 'left' ? 'vertical' : 'horizontal');
   }
 
-  /** Puts controls of the file (a board's timer and vote) before the people in it. */
-  addControls(el: HTMLElement): void {
-    this.peers.before(el);
-  }
-
-  /** Who is signed in (null: files in this browser only). */
+  /** Who is signed in (null: files in this browser only). Reporting SSO sets name, email, avatar. */
   setAccount(user: { name: string; email: string; avatar?: string } | null): void {
     const initials = user ? (user.name.trim().split(/\s+/).map((w) => w[0] ?? '').join('').slice(0, 2) || user.email[0] || '?').toUpperCase() : '';
     paintFace(this.account, user ? initials : '', user?.avatar);
@@ -443,23 +545,31 @@ export class Toolbar {
    * Who else is in the file now: up to five avatars in their colours, the rest as "+N".
    * A click follows the person; the one being followed gets a ring.
    */
-  setPeers(peers: { id: string; name: string; color: string; role: string; avatar?: string }[], following: string | null = null): void {
-    clear(this.peers);
-    // The person being followed stays visible even when there are many.
+  setPeers(peers: { id: string; name: string; color: string; role: string }[], following: string | null = null): void {
     const ordered = [...peers].sort((a, b) => Number(b.id === following) - Number(a.id === following));
-    const shown = ordered.slice(0, 5);
-    for (const p of shown) {
-      const initials = (p.name.trim().split(/\s+/).map((w) => w[0] ?? '').join('').slice(0, 2) || '?').toUpperCase();
-      const role = p.role === 'viewer' || p.role === 'commenter' ? tr(' · смотрит') : '';
-      const on = p.id === following;
-      const title = `${p.name}${role} — ${on ? tr('перестать наблюдать') : tr('наблюдать')}`;
-      const button = h('button', { class: `peer${on ? ' following' : ''}${p.avatar ? ' has-photo' : ''}`, type: 'button', title, 'aria-label': title, 'aria-pressed': String(on), style: { background: p.avatar ? 'transparent' : p.color, outlineColor: p.color }, onclick: () => this.onPeer(p.id) });
-      paintFace(button, initials, p.avatar);
-      this.peers.append(button);
-    }
-    if (ordered.length > shown.length) {
-      this.peers.append(h('span', { class: 'peer more', title: ordered.slice(5).map((p) => p.name).join(', ') }, `+${ordered.length - shown.length}`));
-    }
+    const initials = (name: string) => (name.trim().split(/\s+/).map((word) => word[0] ?? '').join('').slice(0, 2) || '?').toUpperCase();
+    const render = (list: HTMLElement, limit: number, includeSelf: boolean) => {
+      clear(list);
+      if (includeSelf && this.selfPresence) {
+        const { name, color } = this.selfPresence;
+        const title = tr('Вы: {0}', name);
+        list.append(h('span', { class: 'peer peer-self', title, 'aria-label': title, style: { background: color || 'var(--accent)' } }, initials(name)));
+      }
+      for (const p of ordered.slice(0, limit)) {
+        const role = p.role === 'viewer' || p.role === 'commenter' ? tr(' · смотрит') : '';
+        const on = p.id === following;
+        const title = `${p.name}${role} — ${on ? tr('перестать наблюдать') : tr('наблюдать')}`;
+        list.append(h('button', { class: `peer${on ? ' following' : ''}`, type: 'button', title, 'aria-label': title,
+          'aria-pressed': String(on), style: { background: p.color, outlineColor: p.color }, onclick: () => this.onPeer(p.id),
+        }, initials(p.name)));
+      }
+      if (ordered.length > limit) {
+        const rest = ordered.slice(limit);
+        list.append(h('span', { class: 'peer more', title: rest.map((p) => p.name).join(', ') }, `+${rest.length}`));
+      }
+    };
+    render(this.peers, 5, false);
+    render(this.inspectorPeers, 2, true);
   }
 
   /** View-only file: the badge instead of the save status, the name cannot be edited, no undo. */
@@ -487,11 +597,13 @@ export class Toolbar {
     this.readOnly = readOnly;
     this.viewOnly.hidden = !readOnly;
     this.status.hidden = readOnly;
+    this.retrySave.hidden = readOnly || this.status.dataset.state !== 'error';
     this.fileName.readOnly = readOnly;
+    this.fileName.title = readOnly ? this.fileName.value : tr('Переименовать файл');
     this.undoButton.hidden = readOnly;
     this.redoButton.hidden = readOnly;
     this.historyButton.hidden = readOnly;
-    this.share.hidden = !canShare;
+    this.share.hidden = this.inspectorShare.hidden = !canShare;
   }
 
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -509,7 +621,7 @@ export class Toolbar {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    if ((state === 'saving' || state === 'unsaved') && this.status.dataset.state !== 'error' && this.status.dataset.state !== 'offline' && this.status.textContent) {
+    if ((state === 'saving' || state === 'unsaved') && !['error', 'offline', 'offline-saved'].includes(this.status.dataset.state ?? '')) {
       this.saveTimer = setTimeout(() => {
         this.saveTimer = null;
         this.showSaveState(state, detail);
@@ -521,23 +633,19 @@ export class Toolbar {
 
   private showSaveState(state: SaveState, detail: string): void {
     const text: Record<SaveState, string> = {
-      saved: this.cloud ? tr('Сохранено на сервере') : tr('Сохранено на этом устройстве'),
+      connecting: tr('Подключение к серверу…'),
+      saved: '',
       saving: tr('Сохранение…'),
       unsaved: tr('Есть несохранённые изменения'),
       error: tr('Ошибка сохранения'),
-      offline: tr('Нет связи. Правки отправятся при подключении'),
+      offline: tr('Нет связи с сервером'),
+      'offline-saved': tr('Сохранено на устройстве · ожидает отправки'),
     };
     this.status.textContent = text[state];
     this.status.title = detail || text[state];
     this.status.dataset.state = state;
-    // «Сохранено» is said for a moment, then fades (UI-006): a line always there is one more thing to read.
-    // Errors, offline and unsaved changes stay. Pointing at the place shows it again.
-    this.status.classList.remove('quiet');
-    if (this.quietTimer) clearTimeout(this.quietTimer);
-    this.quietTimer = state === 'saved' ? setTimeout(() => this.status.classList.add('quiet'), 2500) : null;
+    this.retrySave.hidden = state !== 'error';
   }
-
-  private quietTimer: ReturnType<typeof setTimeout> | null = null;
 
   private syncFrame = 0;
 
@@ -563,7 +671,7 @@ export class Toolbar {
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', String(active));
     }
-    this.zoomLabel.textContent = `${Math.round(editor.viewport.zoom * 100)}%`;
+    this.zoomLabel.textContent = this.inspectorZoom.textContent = `${Math.round(editor.viewport.zoom * 100)}%`;
     if (document.activeElement !== this.fileName) this.fileName.value = editor.doc.get(editor.doc.rootId, 'name');
     this.undoButton.disabled = !editor.doc.canUndo() && !editor.editingText;
     this.redoButton.disabled = !editor.doc.canRedo();

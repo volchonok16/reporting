@@ -7,7 +7,10 @@ function layoutPerspective(data, options = {}) {
     }
 
     const cols = data.perspectives;
-    const colGap = 28;
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('perspective', options.spacingScale)
+        : 1;
+    const colGap = Math.max(8, Math.round(28 * columnScale));
     const pad = 24;
     const headerH = 48;
     const titleH = 56;
@@ -15,7 +18,7 @@ function layoutPerspective(data, options = {}) {
     const nodeGap = 10;
     const indentW = 14;
     const minColW = 188;
-    const colW = Math.max(minColW, options.colWidth || 200);
+    const colW = Math.max(96, Math.round(Math.max(minColW, options.colWidth || 200) * columnScale));
     const listW = 288;
 
     function flattenTree(roots) {

@@ -638,7 +638,7 @@ export function htmlTree(doc: Document, id: NodeId, o: CodeOptions = DEFAULT_COD
     if (decls.length || comments.length) rules.push(`.${cls} {\n${indent(formatCss(decls, comments), '  ')}\n}`);
     // With `names` the layer's own name goes along (a page changed by a description comes back with its names, not «div.шапка»).
     const attrs = names && depth > 0 ? `class="${cls}" data-name="${escapeHtml(String(d.get(n, 'name')))}"` : `class="${cls}"`;
-    if (type === 'TEXT') return `<p ${attrs}>${richText(d, n)}</p>`;
+    if (type === 'TEXT') return `<p ${attrs}${names && depth > 0 ? ` data-cs-layer="${escapeHtml(n)}"` : ''}>${richText(d, n)}</p>`;
     if (drawing) return inline ? `<div ${attrs}>${inline.vector(n)}</div>` : `<img ${attrs} src="${assetName(d, n)}.svg" alt="">`;
     const kids = shownChildren(d, n);
     if (kids.length === 0) return `<div ${attrs}></div>`;

@@ -37,6 +37,16 @@ export interface DiagramRenderOptions {
   dark: boolean;
   /** Colours of one's own in place of the palette (for the kinds that take a palette). */
   colors?: string[];
+  collapsedLines?: number[];
+}
+
+export interface DiagramMapNode {
+  text: string;
+  children: DiagramMapNode[];
+  referenceId?: string;
+  sourceLine?: number;
+  note?: string | null;
+  extraLinks?: { from: DiagramMapNode; to: DiagramMapNode }[];
 }
 
 export interface DiagramEngine {
@@ -50,6 +60,7 @@ export interface DiagramEngine {
   theme(layout: string, preferred: string): { theme: string; locked: 'all' | 'mono' | null };
   render(opts: DiagramRenderOptions): DiagramRender;
   highlight(text: string, layout: string): string;
+  parseMap(text: string): DiagramMapNode | null;
   example(layout: string, direction?: 'lr' | 'tb'): string;
   help(layout: string): { title: string; html: string };
   blocks(diagnostics: DiagramDiagnostic[]): boolean;
@@ -60,10 +71,14 @@ export interface DiagramEngine {
   spacing: {
     layouts: string[];
     presets: Record<string, number>;
+    /** Diagrams whose width is the distance between columns. */
+    columns: string[];
+    columnPresets: Record<string, number>;
+    columnMax: number;
     min(layout: string): number;
     max: number;
     defaults(): Record<string, number>;
-    clamp(v: number): number;
+    clamp(v: number, layout?: string): number;
   };
   manual: {
     supports(layout: string): boolean;

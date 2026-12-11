@@ -30,6 +30,10 @@ export interface Snapshot {
 }
 
 export function toSnapshot(doc: Document): Snapshot {
+  return captureSnapshot(doc, true);
+}
+
+function captureSnapshot(doc: Document, copyProps: boolean): Snapshot {
   const nodes: SnapshotNode[] = [];
   const visit = (id: NodeId) => {
     const record = doc.store.record(id);
@@ -39,7 +43,7 @@ export function toSnapshot(doc: Document): Snapshot {
       type: record.type,
       parent: record.parent,
       index: record.index,
-      props: structuredClone(record.props),
+      props: copyProps ? structuredClone(record.props) : record.props,
     });
     for (const child of doc.store.children(id)) visit(child);
   };
@@ -75,8 +79,14 @@ export function fromSnapshot(snapshot: Snapshot, sessionId?: string): Document {
 }
 
 export function serialize(doc: Document, options: { anonymous?: boolean } = {}): string {
-  const snapshot = toSnapshot(doc);
-  return JSON.stringify(options.anonymous ? anonymize(snapshot) : snapshot);
+  if (options.anonymous) return JSON.stringify(anonymize(toSnapshot(doc)));
+  return serializeSnapshot(doc);
+}
+
+/** Encode synchronously. A projection may replace snapshot fields, but must treat node properties as read-only. */
+export function serializeSnapshot(doc: Document, project?: (snapshot: Readonly<Snapshot>) => object): string {
+  const snapshot = captureSnapshot(doc, false);
+  return JSON.stringify(project ? project(snapshot) : snapshot);
 }
 
 /**

@@ -3,7 +3,7 @@
 // "text as outlines" in SVG export.
 
 import { tr, type Document, type NodeId, type VectorPath } from '#core';
-import { decorationLookOf, decorationPath, lineOffset, pathTextGlyphs, textStyleOf, type DecorationLook, type RunFont, type TextMeasurer } from '#layout';
+import { decorationLookOf, decorationPath, lineOffset, pathTextGlyphs, textBlockTop, textStyleOf, type DecorationLook, type RunFont, type TextMeasurer } from '#layout';
 import type { FontFile } from '#render';
 import { fontFileOf } from './font-features.ts';
 import { parsePathData } from './svg-import.ts';
@@ -23,8 +23,18 @@ export async function outlineFonts(doc: Document, id: NodeId, notes: Set<string>
   visit(id);
   doc.store.walk(id, (n) => visit(n));
   const files = new Map<string, FontFile | null>();
-  for (const [key, f] of wanted) {
-    const file = await fontFileOf(doc, f.family, f.weight, f.italic);
+  const queue = [...wanted];
+  const loaded: (FontFile | null)[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
+    while (next < queue.length) {
+      const index = next++;
+      const f = queue[index]![1];
+      loaded[index] = await fontFileOf(doc, f.family, f.weight, f.italic);
+    }
+  }));
+  for (const [index, [key, f]] of queue.entries()) {
+    const file = loaded[index] ?? null;
     files.set(key, file);
     if (!file) notes.add(tr('Текст шрифтом «{0}» оставлен текстом: этого шрифта нет в файле. Встройте его (выбор шрифта → «Встроить в файл»), чтобы он ушёл в кривых', f.family));
   }
@@ -89,9 +99,8 @@ export function textOutlinePaths(doc: Document, measurer: TextMeasurer, id: Node
   }
   const autoWidth = doc.get(id, 'textAutoResize') === 'WIDTH_AND_HEIGHT';
   const { layout } = measurer.measure(textStyleOf(doc, id), autoWidth ? null : w);
-  const valign = doc.get(id, 'textAlignV');
   const align = doc.get(id, 'textAlignH');
-  const top = valign === 'CENTER' ? (h - layout.height) / 2 : valign === 'BOTTOM' ? h - layout.height : 0;
+  const top = textBlockTop(doc.get(id, 'textAlignV'), h, layout.height);
   const place: Place = (x, y) => ({ x, y });
   for (const line of layout.lines) {
     // Right-to-left letters need shaping this outliner does not do: the text stays text.

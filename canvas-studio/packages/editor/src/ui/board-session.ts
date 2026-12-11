@@ -1,9 +1,10 @@
-// Running a session on a board (FEAT-086): the shared timer and the vote, in
-// the top bar. Both live in the document (outside the undo history), so
+// Running a session on a board (FEAT-086): the shared timer and the vote.
+// Both live in the document (outside the undo history), so
 // everyone in the file sees the same countdown and the same vote.
 
 import { tr, type BoardTimer, type NodeId } from '#core';
 import { clearVotes, objectLabel, setBoardState, usedVotes, votesOf } from '../board.ts';
+import { boardSections } from '../board-actions.ts';
 import type { Editor } from '../editor.ts';
 import { h, icon } from './dom.ts';
 
@@ -20,17 +21,17 @@ function mmss(ms: number): string {
 }
 
 /** A small menu under a button; closes on a click outside or Esc. */
-function popover(anchor: HTMLElement, content: HTMLElement[], onClose: () => void): () => void {
+function popover(anchor: HTMLElement, content: HTMLElement[], focus: boolean, onClose: () => void): () => void {
   document.querySelector('.bs-pop')?.remove();
-  const el = h('div', { class: 'bs-pop', role: 'dialog' }, ...content);
+  const el = h('div', { class: 'bs-pop', role: 'dialog', 'aria-label': anchor.getAttribute('aria-label') ?? anchor.textContent, tabindex: -1 }, ...content);
   document.body.append(el);
-  const r = anchor.getBoundingClientRect();
-  el.style.top = `${r.bottom + 6}px`;
-  el.style.left = `${Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, r.right - el.offsetWidth))}px`;
+  anchor.setAttribute('aria-expanded', 'true');
   const close = () => {
     el.remove();
+    anchor.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('keydown', key, true);
+    window.removeEventListener('resize', position);
     onClose();
   };
   const outside = (e: Event) => {
@@ -38,12 +39,33 @@ function popover(anchor: HTMLElement, content: HTMLElement[], onClose: () => voi
   };
   const key = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      e.preventDefault();
       e.stopPropagation();
       close();
+      anchor.focus({ preventScroll: true });
     }
+  };
+  const position = () => {
+    if (!anchor.getClientRects().length) {
+      close();
+      return;
+    }
+    const r = anchor.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - 14;
+    const above = r.top - 14;
+    const down = el.scrollHeight + 2 <= below || below >= above;
+    el.style.maxHeight = `${Math.max(0, down ? below : above)}px`;
+    el.style.top = down ? `${r.bottom + 6}px` : 'auto';
+    el.style.bottom = down ? 'auto' : `${window.innerHeight - r.top + 6}px`;
+    el.style.left = `${Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, r.right - el.offsetWidth))}px`;
   };
   document.addEventListener('pointerdown', outside, true);
   document.addEventListener('keydown', key, true);
+  window.addEventListener('resize', position);
+  position();
+  if (focus && el.isConnected) {
+    (el.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]') ?? el).focus({ preventScroll: true });
+  }
   return close;
 }
 
@@ -54,6 +76,8 @@ export class BoardSession {
   private readonly timerButton: HTMLButtonElement;
   private readonly voteButton: HTMLButtonElement;
   private readonly sectionsButton: HTMLButtonElement;
+  private readonly voteHint: HTMLElement;
+  private readonly enterVote: HTMLButtonElement;
   private tick = 0;
   /** Timers whose end was already announced here (one chime per run). */
   private readonly rang = new Set<string>();
@@ -61,6 +85,7 @@ export class BoardSession {
   private popFor: 'timer' | 'vote' | 'sections' | null = null;
   /** Shows the objects with the most votes: set by the app (zooms to them). */
   show: (id: NodeId) => void = () => {};
+  find: () => void = () => {};
 
   constructor(editor: Editor, toast: (text: string) => void) {
     this.editor = editor;
@@ -69,14 +94,26 @@ export class BoardSession {
     this.voteButton = h('button', { class: 'bs-button bs-vote', type: 'button' });
     this.timerButton.addEventListener('click', () => this.toggle('timer'));
     this.voteButton.addEventListener('click', () => this.toggle('vote'));
-    // Idle buttons are icons (UI-008), as FigJam's: the words were three more things to read at the top.
-    this.sectionsButton = h('button', { class: 'bs-button bs-sections icon-only', type: 'button', title: tr('Разделы доски: перейти к разделу'), 'aria-label': tr('Разделы') }, icon('section', 16));
+    this.sectionsButton = h('button', { class: 'bs-button bs-sections', type: 'button', title: tr('Разделы доски: перейти к разделу'), 'aria-label': tr('Разделы') }, icon('section', 16), h('span', {}, tr('Разделы')));
     this.sectionsButton.addEventListener('click', () => this.toggle('sections'));
-    this.el = h('div', { class: 'board-session' }, this.sectionsButton, this.timerButton, this.voteButton);
+    for (const button of [this.sectionsButton, this.timerButton, this.voteButton]) {
+      button.setAttribute('aria-haspopup', 'dialog');
+      button.setAttribute('aria-expanded', 'false');
+    }
+    const find = h('button', { class: 'bs-button icon-only', type: 'button', title: tr('Поиск по доске'), 'aria-label': tr('Поиск по доске'), onclick: () => this.find() }, icon('search', 16));
+    this.voteHint = h('p', { class: 'board-vote-hint', hidden: true }, tr('Чтобы проголосовать, нажмите на стикер или фигуру.'));
+    this.enterVote = h('button', { class: 'bs-button board-enter-vote', type: 'button', hidden: true, onclick: () => {
+      editor.setTool('select');
+      this.voteButton.focus({ preventScroll: true });
+    } }, tr('Перейти к голосованию'));
+    this.el = h('section', { class: 'board-session', 'aria-label': tr('Действия на доске') },
+      h('div', { class: 'board-session-actions' }, this.sectionsButton, find, this.timerButton, this.voteButton),
+      this.voteHint, this.enterVote);
     editor.events.on('change', ({ changes }) => {
       if (changes.updated.has(editor.doc.rootId) || changes.structural) this.render();
     });
     editor.events.on('document', () => this.render());
+    editor.events.on('tool', () => this.renderVoteHint());
     this.render();
   }
 
@@ -93,7 +130,7 @@ export class BoardSession {
     this.toggle('sections');
   }
 
-  private toggle(which: 'timer' | 'vote' | 'sections'): void {
+  private toggle(which: 'timer' | 'vote' | 'sections', focus = true): void {
     if (this.closePop && this.popFor === which) {
       this.closePop();
       this.closePop = null;
@@ -102,7 +139,7 @@ export class BoardSession {
     this.closePop?.();
     this.popFor = which;
     const anchor = which === 'timer' ? this.timerButton : which === 'vote' ? this.voteButton : this.sectionsButton;
-    this.closePop = popover(anchor, which === 'timer' ? this.timerMenu() : which === 'vote' ? this.voteMenu() : this.sectionsMenu(), () => {
+    this.closePop = popover(anchor, which === 'timer' ? this.timerMenu() : which === 'vote' ? this.voteMenu() : this.sectionsMenu(), focus, () => {
       this.closePop = null;
       this.popFor = null;
     });
@@ -111,8 +148,9 @@ export class BoardSession {
   private refreshPop(): void {
     if (!this.closePop || !this.popFor) return;
     const which = this.popFor;
+    const focused = Boolean(document.activeElement?.closest('.bs-pop'));
     this.closePop();
-    this.toggle(which);
+    this.toggle(which, focused);
   }
 
   private render(): void {
@@ -120,6 +158,10 @@ export class BoardSession {
     this.renderVote();
     // Someone else changed the timer or the vote: an open menu shows the new state.
     if (this.popFor) this.refreshPopSoon();
+  }
+
+  refreshPermissions(): void {
+    this.render();
   }
 
   /** The timer's button; ticks four times a second while it runs. */
@@ -145,9 +187,8 @@ export class BoardSession {
         }
       }
     } else {
-      this.timerButton.replaceChildren(icon('clock', 16));
+      this.timerButton.replaceChildren(icon('clock', 16), h('span', {}, tr('Таймер')));
       this.timerButton.setAttribute('aria-label', tr('Таймер'));
-      this.timerButton.classList.add('icon-only');
       this.timerButton.classList.remove('alert');
       this.timerButton.title = tr('Таймер для всех в файле: 1–15 минут');
     }
@@ -170,13 +211,20 @@ export class BoardSession {
       this.voteButton.removeAttribute('aria-label');
       this.voteButton.classList.add('on');
     } else {
-      this.voteButton.replaceChildren(icon('stamp', 16));
+      this.voteButton.replaceChildren(icon('stamp', 16), h('span', {}, tr('Голосование')));
       this.voteButton.setAttribute('aria-label', tr('Голосование'));
       this.voteButton.title = tr('Голосование: у каждого несколько голосов');
-      this.voteButton.classList.add('icon-only');
       this.voteButton.classList.remove('on');
     }
     this.voteButton.hidden = readOnly && !v;
+    this.renderVoteHint();
+  }
+
+  private renderVoteHint(): void {
+    const { doc, tool } = this.editor;
+    const canVote = !doc.readOnly && doc.get(doc.rootId, 'boardVoting')?.open === true;
+    this.voteHint.hidden = !canVote || tool !== 'select';
+    this.enterVote.hidden = !canVote || tool === 'select';
   }
 
   private popTimer = 0;
@@ -225,32 +273,44 @@ export class BoardSession {
     return [h('div', { class: 'bs-title' }, tr('Таймер: {0}', mmss(left))), actions, h('div', { class: 'bs-sub' }, tr('Заново')), presets];
   }
 
+  private activeSection(): NodeId | null {
+    const d = this.editor.doc;
+    let id = this.editor.selection[0] ?? null;
+    while (id && d.type(id) !== 'SECTION') id = d.parent(id);
+    return id;
+  }
+
+  stepSection(step: -1 | 1): void {
+    const sections = boardSections(this.editor);
+    const active = this.activeSection();
+    const current = sections.findIndex(({ id }) => id === active);
+    const target = sections[current < 0 && step < 0 ? sections.length - 1 : current + step];
+    if (!target) return;
+    this.show(target.id);
+    if (this.popFor === 'sections') this.refreshPop();
+  }
+
   /** The board's sections in reading order (nested ones under theirs), each a jump to it. */
   private sectionsMenu(): HTMLElement[] {
-    const e = this.editor;
-    const d = e.doc;
-    const rows: HTMLElement[] = [];
-    const walk = (parent: NodeId, depth: number) => {
-      const sections = d.children(parent).filter((id) => d.type(id) === 'SECTION');
-      // Rows by top, then left — as one reads the board.
-      sections.sort((a, b) => {
-        const ay = d.get(a, 'y');
-        const by = d.get(b, 'y');
-        return Math.abs(ay - by) > 40 ? ay - by : d.get(a, 'x') - d.get(b, 'x');
-      });
-      for (const id of sections) {
-        const inside = d.children(id).filter((c) => d.type(c) !== 'SECTION').length;
-        const name = d.get(id, 'name').trim() || tr('Раздел без названия');
-        rows.push(h('li', {}, h('button', { class: 'bs-result', type: 'button', style: { paddingLeft: `${6 + depth * 16}px` }, onclick: () => {
-          this.closePop?.();
-          this.show(id);
-        } }, h('span', { class: 'bs-label' }, name), h('span', { class: 'bs-muted' }, String(inside)))));
-        walk(id, depth + 1);
-      }
-    };
-    walk(e.pageId, 0);
-    if (rows.length === 0) return [h('div', { class: 'bs-title' }, tr('Разделы')), h('p', { class: 'bs-hint' }, tr('Разделов пока нет. Нажмите Shift+S и обведите область на доске.'))];
-    return [h('div', { class: 'bs-title' }, tr('Разделы')), h('ol', { class: 'bs-results' }, ...rows)];
+    const d = this.editor.doc;
+    const sections = boardSections(this.editor);
+    const title = h('div', { class: 'bs-title' }, tr('Разделы'));
+    if (!sections.length) return [title, h('p', { class: 'bs-hint' }, tr('Разделов пока нет. Нажмите Shift+S и обведите область на доске.'))];
+    const active = this.activeSection();
+    const current = sections.findIndex(({ id }) => id === active);
+    const rows = sections.map(({ id, depth, name }) => {
+      const inside = d.children(id).filter((child) => d.type(child) !== 'SECTION').length;
+      return h('li', {}, h('button', {
+        class: 'bs-result', type: 'button', style: { paddingLeft: `${6 + depth * 16}px` },
+        'aria-current': id === active ? 'location' : null,
+        onclick: () => { this.closePop?.(); this.show(id); },
+      }, h('span', { class: 'bs-label' }, name), h('span', { class: 'bs-muted' }, String(inside))));
+    });
+    const nav = h('div', { class: 'bs-row' },
+      h('button', { class: 'bs-chip', type: 'button', disabled: current === 0, onclick: () => this.stepSection(-1), title: 'Alt+PgUp' }, tr('Предыдущий раздел')),
+      h('button', { class: 'bs-chip', type: 'button', disabled: current === sections.length - 1, onclick: () => this.stepSection(1), title: 'Alt+PgDn' }, tr('Следующий раздел')),
+    );
+    return [title, nav, h('ol', { class: 'bs-results' }, ...rows)];
   }
 
   private voteMenu(): HTMLElement[] {

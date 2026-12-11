@@ -60,9 +60,10 @@ export class AssetsPanel {
     this.search.addEventListener('keydown', (e) => e.stopPropagation());
     this.list = h('div', { class: 'assets-list', role: 'list' });
     const intro = h(
-      'p',
+      'details',
       { class: 'assets-intro' },
-      tr('Компоненты — элементы, которые повторяются в макете: кнопки, карточки, поля. На холст ставится их копия; измените сам компонент — изменятся все копии.'),
+      h('summary', {}, tr('Как работают компоненты')),
+      h('p', {}, tr('Компоненты — элементы, которые повторяются в макете: кнопки, карточки, поля. На холст ставится их копия; измените сам компонент — изменятся все копии.')),
     );
     const librariesButton = h('button', { class: 'text-button assets-libraries', type: 'button', title: tr('Опубликовать компоненты этого файла или подключить библиотеку') }, icon('component', 14), h('span', {}, tr('Библиотеки')));
     librariesButton.addEventListener('click', () => void this.openLibraries());
@@ -203,13 +204,16 @@ export class AssetsPanel {
     if (entries.length === 0 && !query && libraryEntries.length) {
       this.list.append(h('p', { class: 'hint' }, tr('В файле нет своих компонентов. Ниже компоненты подключённых библиотек.')));
     } else if (entries.length === 0) {
-      this.list.append(
-        h(
-          'p',
-          { class: 'hint' },
-          query ? tr('Ничего не найдено в этом файле.') : tr('В файле пока нет компонентов. Чтобы сделать компонент, выделите фрейм и нажмите ⌥⌘K (Ctrl+Alt+K) или «Объект → Создать компонент» в главном меню. Компоненты других файлов подключаются кнопкой «Библиотеки».'),
-        ),
-      );
+      this.list.append(query
+        ? h('p', { class: 'hint' }, tr('Ничего не найдено в этом файле.'))
+        : h('div', { class: 'assets-empty' },
+          h('strong', {}, tr('В файле пока нет компонентов.')),
+          h('ol', {},
+            h('li', {}, tr('Выделите фрейм.')),
+            h('li', {}, tr('Выберите «Объект → Создать компонент» или нажмите ⌥⌘K (Ctrl+Alt+K).')),
+          ),
+          h('p', {}, tr('Компоненты других файлов можно подключить через «Библиотеки».')),
+        ));
     }
     let currentPage: NodeId | null = null;
     let folded = false;

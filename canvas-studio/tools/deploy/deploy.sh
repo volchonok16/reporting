@@ -115,7 +115,7 @@ echo "==> Загрузка версии $STAMP"
 # Only what the server needs: the built web app, the server code and the document core (live editing).
 # COPYFILE_DISABLE: no macOS "._*" metadata files in the archive.
 COPYFILE_DISABLE=1 tar -czf - dist package.json apps/server packages/server packages/core/src tools/deploy/remote-setup.sh \
-  | run "mkdir -p '$RELEASE' && tar -xzf - -C '$RELEASE'"
+  | run "mkdir -p '$RELEASE' && tar --no-same-owner -xzf - -C '$RELEASE' && chmod -R a+rX '$RELEASE'"
 
 echo "==> Нейросеть «Удалить фон»"
 # Heavy files (apps/web/heavy, 70 MB) are not in the release: each goes once into /opt/canvas-studio/heavy.

@@ -3,6 +3,7 @@
 // previous one), selecting its layer and bringing it into view.
 
 import { tr } from '#core';
+import { roleOf } from '#components';
 import type { Editor } from '../editor.ts';
 import { findMatches, replaceMatches, type FindMatch, type FindOptions, type FindScope } from '../find-replace.ts';
 import { IS_MAC } from '../keyboard.ts';
@@ -13,6 +14,7 @@ export class FindPanel {
   private readonly editor: Editor;
   private readonly find: HTMLInputElement;
   private readonly replace: HTMLInputElement;
+  private readonly results: HTMLElement | null;
   private readonly count: HTMLElement;
   private readonly options: FindOptions = { query: '', caseSensitive: false, wholeWord: false, scope: 'file', names: false };
   private matches: FindMatch[] = [];
@@ -21,8 +23,9 @@ export class FindPanel {
   /** "In the selection": the selection when the search started (going to a match selects it). */
   private within: string[] = [];
 
-  constructor(editor: Editor) {
+  constructor(editor: Editor, board = false) {
     this.editor = editor;
+    this.results = board ? h('ul', { class: 'find-board-results', 'aria-label': tr('Совпадения на доске'), hidden: true }) : null;
     const stop = (input: HTMLInputElement, onEnter: (e: KeyboardEvent) => void) =>
       input.addEventListener('keydown', (e) => {
         e.stopPropagation();
@@ -88,10 +91,19 @@ export class FindPanel {
         toggle(tr('Имена'), tr('Искать и в названиях слоёв'), 'names'),
         h('div', { class: 'select-wrap' }, scope),
       ),
+      this.results,
     );
+    this.el.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      this.close();
+    });
     // After a replacement or any other change, the list is found again.
     editor.events.on('change', () => {
       if (!this.el.hidden && this.options.query) this.schedule();
+    });
+    editor.events.on('document', () => {
+      if (!this.el.hidden) this.close();
     });
   }
 
@@ -132,6 +144,21 @@ export class FindPanel {
     this.current = before ? this.matches.findIndex((m) => m.id === before.id && m.field === before.field && m.start >= before.start) : -1;
     if (this.current < 0 && before) this.current = Math.min(this.matches.length - 1, Math.max(0, this.matches.findIndex((m) => m.id === before.id)));
     this.showCount();
+    if (this.results) {
+      const doc = this.editor.doc;
+      this.results.hidden = !this.matches.length;
+      this.results.replaceChildren(...this.matches.map((match, index) => {
+        const content = doc.get(match.id, match.field === 'text' ? 'characters' : 'name');
+        const excerpt = content.slice(Math.max(0, match.start - 30), match.end + 50).replace(/\s+/g, ' ');
+        let ancestor = doc.parent(match.id);
+        while (ancestor && doc.type(ancestor) !== 'SECTION') ancestor = doc.parent(ancestor);
+        const section = ancestor ? doc.get(ancestor, 'name') : '';
+        return h('li', {}, h('button', { type: 'button', class: 'bs-result', onclick: () => this.selectMatch(index) },
+          h('span', { class: 'bs-label' }, excerpt),
+          section ? h('span', { class: 'bs-muted' }, section) : null,
+        ));
+      }));
+    }
   }
 
   private showCount(): void {
@@ -143,13 +170,20 @@ export class FindPanel {
   /** Goes to the next (1) or previous (-1) match: its page, its layer selected and in view. */
   private go(step: 1 | -1): void {
     if (this.matches.length === 0) return;
-    this.current = (this.current + step + this.matches.length) % this.matches.length;
-    if (this.current < 0) this.current = 0;
-    const m = this.matches[this.current]!;
+    const start = this.current < 0 && step < 0 ? 0 : this.current;
+    this.selectMatch((start + step + this.matches.length) % this.matches.length);
+  }
+
+  private selectMatch(index: number): void {
+    const m = this.matches[index];
+    if (!m || !this.editor.doc.store.isAlive(m.id)) return;
+    this.current = index;
     const editor = this.editor;
     if (m.page !== editor.pageId && editor.doc.store.isAlive(m.page)) editor.setPage(m.page);
-    editor.setSelection([m.id]);
-    const b = editor.scene.bounds(m.id);
+    const parent = editor.doc.parent(m.id);
+    const target = this.results && parent && roleOf(editor.doc, m.id)?.kind === 'STICKY_TEXT' ? parent : m.id;
+    editor.setSelection([target]);
+    const b = editor.scene.bounds(target);
     const tl = editor.viewport.worldToScreen({ x: b.x, y: b.y });
     const br = editor.viewport.worldToScreen({ x: b.x + b.width, y: b.y + b.height });
     const { width, height } = editor.screenSize;

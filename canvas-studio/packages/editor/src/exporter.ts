@@ -5,12 +5,13 @@ import { htmlDocument } from './html-export.ts';
 import { exportScale, exportScaleLabel, tr } from '#core';
 import type { ExportSetting, NodeId } from '#core';
 import { exportArea, exportNode, exportSvg, exportVectorPdf, layerPicture, layersIn, zip, type Canvas2DRenderer } from '#render';
+import { PPTX_MIME } from './pptx/writer.ts';
 import { outlineFonts } from './text-outline.ts';
 import type { Editor } from './editor.ts';
 
 export const DEFAULT_EXPORT: ExportSetting = { format: 'PNG', scale: 2, suffix: '' };
 
-const EXT: Record<ExportSetting['format'], string> = { PNG: 'png', JPG: 'jpg', WEBP: 'webp', SVG: 'svg', PDF: 'pdf', HTML: 'html' };
+const EXT: Record<ExportSetting['format'], string> = { PNG: 'png', JPG: 'jpg', WEBP: 'webp', SVG: 'svg', PDF: 'pdf', HTML: 'html', PPTX: 'pptx' };
 const MIME = { PNG: 'image/png', JPG: 'image/jpeg', WEBP: 'image/webp' } as const;
 
 export function safeName(name: string): string {
@@ -73,6 +74,16 @@ export async function renderExports(editor: Editor, renderer: Canvas2DRenderer, 
     const blob = await exportVectorPdf(renderer, editor.scene, editor.measurer, ids, Math.max(2, s.scale));
     files.push({ name: `${safeName(editor.doc.get(editor.doc.rootId, 'name'))}${s.suffix}.pdf`, data: new Uint8Array(await blob.arrayBuffer()) });
   }
+  const pptxPlan = ids.map((id) => settingsOf(id).filter((s) => s.format === 'PPTX'));
+  const pptxSuffixes = new Set(pptxPlan.flatMap((list) => list.map((s) => s.suffix)));
+  const pptxTogether = ids.length > 1 && pptxSuffixes.size === 1 &&
+    pptxPlan.every((list, index) => list.length === 1 && editor.doc.type(ids[index]!) !== 'SLICE');
+  if (pptxTogether) {
+    const { renderPptx } = await import('./pptx/dialog.ts');
+    const title = safeName(editor.doc.get(editor.doc.rootId, 'name'));
+    const blob = await renderPptx(editor, renderer, ids, title);
+    files.push({ name: `${title}${pptxPlan[0]![0]!.suffix}.pptx`, data: new Uint8Array(await blob.arrayBuffer()) });
+  }
   const template = String(editor.doc.get(editor.doc.rootId, 'exportNameTemplate') ?? '');
   const taken = new Map<string, number>();
   for (const f of files) taken.set(f.name.toLowerCase(), 1);
@@ -82,12 +93,16 @@ export async function renderExports(editor: Editor, renderer: Canvas2DRenderer, 
     const slice = editor.doc.type(id) === 'SLICE';
     const area = slice ? editor.scene.bounds(id) : null;
     for (const s of settingsOf(id)) {
-      if (together && s.format === 'PDF') continue;
+      if ((together && s.format === 'PDF') || (pptxTogether && s.format === 'PPTX')) continue;
+      if (slice && s.format === 'PPTX') {
+        notes.add(tr('Нарезка не сохраняется в PPTX'));
+        continue;
+      }
       if (slice && s.format === 'HTML') {
         notes.add(tr('Нарезка не сохраняется в HTML'));
         continue;
       }
-      const raster = s.format !== 'SVG' && s.format !== 'PDF' && s.format !== 'HTML';
+      const raster = s.format !== 'SVG' && s.format !== 'PDF' && s.format !== 'HTML' && s.format !== 'PPTX';
       const suffix = s.suffix || (raster && s.size ? `@${exportScaleLabel(s)}` : raster && s.scale !== 1 ? `@${s.scale}x` : '');
       // «512w»: the scale that makes this layer 512 px wide.
       const scale = exportScale(s, editor.doc.get(id, 'width'), editor.doc.get(id, 'height'));
@@ -103,6 +118,9 @@ export async function renderExports(editor: Editor, renderer: Canvas2DRenderer, 
         const { svg, skipped } = exportSvg(editor.scene, editor.measurer, layers, renderer.images, { currentColor: s.svgCurrentColor, responsive: s.svgResponsive, outlines, picture, area: area ?? undefined });
         for (const k of skipped) notes.add(tr('SVG не поддерживает «{0}», эффект пропущен', k));
         data = new TextEncoder().encode(svg);
+      } else if (s.format === 'PPTX') {
+        const { renderPptx } = await import('./pptx/dialog.ts');
+        data = new Uint8Array(await (await renderPptx(editor, renderer, [id], base)).arrayBuffer());
       } else if (s.format === 'HTML') {
         data = new TextEncoder().encode(htmlDocument(editor, renderer, id));
       } else if (s.format === 'PDF') {
@@ -124,7 +142,7 @@ export async function packExports(editor: Editor, result: ExportResult): Promise
   if (result.files.length === 1) {
     const f = result.files[0]!;
     const ext = f.name.split('.').pop()!;
-    const type = ext === 'svg' ? 'image/svg+xml' : ext === 'pdf' ? 'application/pdf' : ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+    const type = ext === 'svg' ? 'image/svg+xml' : ext === 'pdf' ? 'application/pdf' : ext === 'jpg' ? 'image/jpeg' : ext === 'pptx' ? PPTX_MIME : `image/${ext}`;
     // A single file is downloaded, not unpacked: no folders in its name.
     return { blob: new Blob([f.data as BlobPart], { type }), name: f.name.split('/').pop()! };
   }

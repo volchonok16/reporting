@@ -10,10 +10,12 @@
 import { compareTopLevel, deserialize, locale, restoreVersion, tr, type Document, type NodeId } from '#core';
 import { SceneGraph, type Canvas2DRenderer } from '#render';
 import { isDiagram } from '../diagram/model.ts';
+import { compareLayer } from '../compare-changes.ts';
 import { versions as api, type VersionInfo } from '../cloud.ts';
 import { shownPageBackground, type Editor } from '../editor.ts';
+import { insertSlideFromVersion, isSlides, slideIds } from '../slides.ts';
 import { IS_MAC } from '../keyboard.ts';
-import { askConfirm, askText } from './dialog.ts';
+import { askConfirm, askText, openDialog } from './dialog.ts';
 import { h, icon, skeletonRows } from './dom.ts';
 
 const COLORS = { changed: '#f59e0b', removed: '#ef4444', added: '#22c55e' } as const;
@@ -23,6 +25,7 @@ export interface VersionsHost {
   renderer: Canvas2DRenderer;
   fileId: string;
   canEdit: boolean;
+  showSlide?: (id: NodeId) => void;
   toast(text: string, kind?: 'error'): void;
 }
 
@@ -139,13 +142,13 @@ export class VersionsView {
     const info = this.items.find((v) => v.id === id)!;
     // A diagram has no layers to compare: its picture then and now, and whether the text differs (FEAT-090).
     if (isDiagram(version)) {
-      const restore = this.host.canEdit ? h('button', { class: 'text-button primary', type: 'button', onclick: () => void this.restoreAll(info, version) }, tr('Восстановить эту версию')) : null;
+      const restore = this.host.canEdit ? h('button', { class: 'text-button primary', type: 'button', onclick: () => void this.restoreAll(info, version) }, tr('Восстановить версию от {0}', when(info.at))) : null;
       const same = JSON.stringify(version.get(version.rootId, 'diagram')) === JSON.stringify(current.get(current.rootId, 'diagram'));
       const left = h('canvas', { class: 'versions-canvas' });
       const right = h('canvas', { class: 'versions-canvas' });
       this.main.replaceChildren(
         h('div', { class: 'versions-tools' }, h('span', { class: 'versions-summary' }, same ? tr('Схема как сейчас') : tr('Схема отличается от текущей')), h('span', { class: 'crop-spacer' }), restore),
-        h('div', { class: 'versions-panes' }, h('figure', {}, h('figcaption', {}, info.name ?? tr('Версия · {0}', when(info.at))), left), h('figure', {}, h('figcaption', {}, tr('Сейчас')), right)),
+        h('div', { class: 'versions-panes' }, h('figure', {}, h('figcaption', {}, info.name ? tr('{0} · {1}', info.name, when(info.at)) : tr('Версия · {0}', when(info.at))), left), h('figure', {}, h('figcaption', {}, tr('Сейчас')), right)),
       );
       this.redraw = () => {
         if (!left.isConnected) return;
@@ -165,13 +168,22 @@ export class VersionsView {
       void this.show();
     });
     const diff = compareTopLevel(version, current, this.page);
-    const restoreAll = this.host.canEdit ? h('button', { class: 'text-button primary', type: 'button', onclick: () => void this.restoreAll(info, version) }, tr('Восстановить эту версию')) : null;
+    const restoreAll = this.host.canEdit ? h('button', { class: 'text-button primary', type: 'button', onclick: () => void this.restoreAll(info, version) }, tr('Восстановить версию от {0}', when(info.at))) : null;
+    const restoreLayer = this.host.canEdit ? h('button', { class: 'text-button', type: 'button', onclick: () => void this.pickLayer(version) }, tr('Выбрать слой из версии…')) : null;
+
+    const insertSlide = this.host.canEdit && isSlides(current) && isSlides(version) && slideIds(version, this.page).length
+      ? h('button', { class: 'text-button', type: 'button', onclick: () => void this.pickLayer(version, true) }, tr('Вставить слайд из версии…'))
+      : null;
 
     const left = h('canvas', { class: 'versions-canvas' });
     const right = h('canvas', { class: 'versions-canvas' });
     const sameCount = diff.added.length + diff.removed.length + diff.changed.length;
     const name = (d: Document, n: NodeId) => String(d.get(n, 'name') ?? '');
-    const back = (n: NodeId) => (this.host.canEdit ? h('button', { class: 'link-button', type: 'button', onclick: () => this.restoreFrame(version, n) }, tr('Вернуть из версии')) : null);
+    const back = (n: NodeId) => (this.host.canEdit ? h('button', {
+      class: 'link-button', type: 'button',
+      'aria-label': tr('Вернуть «{0}» из версии', name(version, n)),
+      onclick: () => void this.previewLayer(version, n, this.page),
+    }, tr('Вернуть из версии')) : null);
     const changes = h(
       'ul',
       { class: 'versions-changes' },
@@ -180,8 +192,8 @@ export class VersionsView {
       ...diff.added.map((n) => h('li', {}, h('i', { style: { background: COLORS.added } }), tr('Добавлен после версии: «{0}»', name(current, n)))),
     );
     this.main.replaceChildren(
-      h('div', { class: 'versions-tools' }, h('div', { class: 'select-wrap' }, pageSelect), h('span', { class: 'versions-summary' }, sameCount ? tr('Отличий на странице: {0}', sameCount) : pages.includes(this.page) && current.store.isAlive(this.page) ? tr('На этой странице как сейчас') : tr('Этой страницы сейчас нет')), h('span', { class: 'crop-spacer' }), restoreAll),
-      h('div', { class: 'versions-panes' }, h('figure', {}, h('figcaption', {}, info.name ?? tr('Версия · {0}', when(info.at))), left), h('figure', {}, h('figcaption', {}, tr('Сейчас')), right)),
+      h('div', { class: 'versions-tools' }, h('div', { class: 'select-wrap' }, pageSelect), h('span', { class: 'versions-summary' }, sameCount ? tr('Отличий на странице: {0}', sameCount) : pages.includes(this.page) && current.store.isAlive(this.page) ? tr('На этой странице как сейчас') : tr('Этой страницы сейчас нет')), h('span', { class: 'crop-spacer' }), insertSlide, restoreLayer, restoreAll),
+      h('div', { class: 'versions-panes' }, h('figure', {}, h('figcaption', {}, info.name ? tr('{0} · {1}', info.name, when(info.at)) : tr('Версия · {0}', when(info.at))), left), h('figure', {}, h('figcaption', {}, tr('Сейчас')), right)),
       ...(sameCount ? [changes] : []),
     );
     const highlight = (n: NodeId, color: string) => ({ id: n, color });
@@ -197,11 +209,94 @@ export class VersionsView {
     drawPage(canvas, doc, this.page, this.host.renderer, marks);
   }
 
-  private restoreFrame(version: Document, id: NodeId): void {
+  private async pickLayer(version: Document, slidesOnly = false): Promise<void> {
+    const page = this.page;
+    const layers = slidesOnly ? slideIds(version, page).map((id, index) => ({ id, name: `${index + 1}. ${version.get(id, 'name')}` })) : [];
+    if (!slidesOnly) version.store.walk(page, (id) => {
+      layers.push({ id, name: String(version.get(id, 'name') ?? '') });
+      return version.type(id) !== 'INSTANCE';
+    });
+    const searchLabel = slidesOnly ? tr('Найти слайд') : tr('Найти слой');
+    const search = h('input', { class: 'dialog-input', type: 'search', 'aria-label': searchLabel, placeholder: searchLabel });
+    const list = h('select', { class: 'version-layer-list', size: 7, 'aria-label': slidesOnly ? tr('Слайды из версии') : tr('Слои из версии') });
+    const count = h('small', { role: 'status' });
+    const refresh = () => {
+      const needle = search.value.trim().toLocaleLowerCase(locale());
+      const found = layers.filter(({ name }) => name.toLocaleLowerCase(locale()).includes(needle));
+      const options = (slidesOnly ? found : found.slice(0, 100)).map(({ id, name }) => {
+        const path = version.store.ancestors(id).filter((parent) => parent !== page && parent !== version.rootId)
+          .reverse().map((parent) => version.get(parent, 'name'));
+        return h('option', { value: id }, [...path, name].join(' → '));
+      });
+      list.replaceChildren(...options);
+      if (options.length) list.selectedIndex = 0;
+      count.textContent = slidesOnly ? tr('Найдено слайдов: {0}', found.length)
+        : found.length > 100 ? tr('Показаны первые 100 слоёв из {0}.', found.length) : tr('Найдено слоёв: {0}', found.length);
+    };
+    search.addEventListener('input', refresh);
+    refresh();
+    const doc = this.host.editor.doc;
+    if (!await openDialog({ title: slidesOnly ? tr('Вставить слайд из версии…') : tr('Выбрать слой из версии…'), body: [search, list, count],
+      confirm: slidesOnly ? tr('Вставить копию') : tr('Предпросмотр'), cancel: tr('Отмена'), focus: () => search,
+      validate: () => list.value ? null : slidesOnly ? tr('Выберите слайд из версии') : tr('Выберите слой из версии'),
+    })) return;
+    if (slidesOnly) {
+      if (this.host.editor.doc === doc) this.insertHistoricalSlide(version, list.value, page);
+    } else await this.previewLayer(version, list.value, page);
+  }
+
+  private insertHistoricalSlide(version: Document, id: NodeId, historicalPage: NodeId): void {
     const editor = this.host.editor;
-    if (editor.doc.readOnly) return;
-    const page = editor.doc.store.isAlive(this.page) ? this.page : editor.pageId;
-    editor.commit(tr('Вернуть фрейм из версии'), (tx) => restoreVersion(tx, editor.doc, version, [id], page));
+    const doc = editor.doc;
+    if (!this.host.canEdit || doc.readOnly || !isSlides(doc)) return;
+    const pages = doc.pages();
+    const parent = doc.store.isAlive(id) && doc.type(id) === 'FRAME' ? doc.parent(id) : null;
+    const originalPage = parent && pages.includes(parent) ? parent : null;
+    const page = originalPage ?? (pages.includes(historicalPage) ? historicalPage : editor.pageId);
+    const after = originalPage ? id : slideIds(doc, page).at(-1) ?? null;
+    const copy = editor.commit(tr('Вставить слайд из версии'), (tx) => insertSlideFromVersion(doc, tx, version, id, page, after));
+    this.close();
+    if (page !== editor.pageId) editor.setPage(page);
+    this.host.showSlide?.(copy);
+    this.host.toast(tr('Слайд из версии добавлен'));
+  }
+
+  private async previewLayer(version: Document, id: NodeId, page: NodeId): Promise<void> {
+    const editor = this.host.editor;
+    if (editor.doc.readOnly || !version.store.isAlive(id)) return;
+    const doc = editor.doc;
+    const previousParent = version.parent(id);
+    const destination = () => {
+      if (previousParent && doc.store.isAlive(previousParent)) return previousParent;
+      return doc.store.isAlive(page) ? page : editor.pageId;
+    };
+    const target = destination();
+    const path = [target, ...doc.store.ancestors(target)].reverse()
+      .filter((parent) => parent !== doc.rootId)
+      .map((parent) => doc.get(parent, 'name')).join(' → ');
+    const changes = compareLayer(doc, version, id);
+    const details = changes.map((change) => {
+      if (change.kind === 'added') return tr('Вернётся слой «{0}».', change.name);
+      if (change.kind === 'removed') return tr('Будет удалён слой «{0}».', change.name);
+      const properties = change.props.map((prop) => `${prop.label}: ${prop.before} → ${prop.after}`);
+      if (change.moved) properties.push(tr('Положение в списке слоёв'));
+      return `${change.name} — ${properties.join(', ')}`;
+    });
+    const confirmed = await openDialog({
+      title: tr('Восстановить слой «{0}»?', version.get(id, 'name')),
+      body: [
+        h('p', {}, tr('Куда вернётся слой: {0}', path)),
+        details.length ? h('ul', {}, ...details.slice(0, 30).map((detail) => h('li', {}, detail))) : h('p', {}, tr('Содержимое слоя совпадает с выбранной версией.')),
+        ...(details.length > 30 ? [h('p', {}, tr('Показаны первые 30 изменений из {0}.', details.length))] : []),
+      ],
+      confirm: tr('Вернуть из версии'), cancel: tr('Отмена'),
+    });
+    if (!confirmed || editor.doc !== doc || editor.doc.readOnly) return;
+    if (target !== destination() || JSON.stringify(changes) !== JSON.stringify(compareLayer(doc, version, id))) {
+      this.host.toast(tr('Слой изменился. Откройте предпросмотр восстановления ещё раз.'));
+      return;
+    }
+    editor.commit(tr('Вернуть слой из версии'), (tx) => restoreVersion(tx, doc, version, [id], target));
     this.host.toast(tr('«{0}» — как в версии. Отменить — {1}.', String(version.get(id, 'name') ?? ''), IS_MAC ? '⌘Z' : 'Ctrl+Z'));
     void this.show();
   }
@@ -214,10 +309,18 @@ export class VersionsView {
       confirm: tr('Восстановить'),
     });
     if (!ok) return;
+    const doc = editor.doc;
+    const clock = doc.clock.now;
     try {
-      await api.save(this.host.fileId, tr('Перед восстановлением ({0})', when(Date.now())));
-    } catch {
-      // The restore can still be undone; the safety version is a bonus.
+      const result = await api.save(this.host.fileId, tr('Перед восстановлением ({0})', when(Date.now())));
+      if (!result.version) throw new Error(tr('Не удалось сохранить текущую версию.'));
+    } catch (error) {
+      this.host.toast(error instanceof Error ? error.message : tr('Не удалось сохранить текущую версию.'));
+      return;
+    }
+    if (editor.doc !== doc || doc.clock.now !== clock || doc.readOnly) {
+      this.host.toast(tr('Файл изменился, пока сохранялась версия. Повторите восстановление.'));
+      return;
     }
     editor.commit(tr('Восстановить версию'), (tx) => restoreVersion(tx, editor.doc, version, null, editor.pageId));
     if (!editor.doc.store.isAlive(editor.pageId)) editor.setPage(editor.doc.pages()[0]!);

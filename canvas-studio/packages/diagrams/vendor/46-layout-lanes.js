@@ -2,15 +2,18 @@
  * Дорожки (lanes): строки = роли, колонки = фазы, в ячейках — названия задач.
  * Данные из parseRollout (тот же синтаксис, что у роллаута).
  */
-function layoutLanes(data) {
+function layoutLanes(data, options) {
     if (!data || !data.phases || !data.phases.length) {
         return { phases: [], lanes: [], width: 0, height: 0, title: '' };
     }
 
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('lanes', options && options.spacingScale)
+        : 1;
     const pad = 20;
     const titleH = 56;
     const labelW = 108;
-    const colW = 168;
+    const colW = Math.max(88, Math.round(168 * columnScale));
     const colGap = 0;
     const rowGap = 0;
     const headerH = 34;

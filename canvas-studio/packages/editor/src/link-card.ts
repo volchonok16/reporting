@@ -5,9 +5,10 @@
 // card has the address alone. The card is an ordinary frame with auto layout,
 // so it copies into a design as it is.
 
-import { hexToColor, safeLink, solid, tr, type Color, type NodeId } from '#core';
+import { hexToColor, safeLink, solid, tr, type Color, type NodeId, type Transaction } from '#core';
 import type { Point } from '#geometry';
 import { placeFor } from './board.ts';
+import { openLink } from './text-links.ts';
 import type { Editor } from './editor.ts';
 
 export interface LinkPreviewData {
@@ -84,50 +85,74 @@ export async function createLinkCard(editor: Editor, center: Point, url: string,
   const { parent, local } = placeFor(editor, center);
   const pictureHeight = size ? Math.round(Math.min(260, Math.max(120, (LINK_CARD_WIDTH * size.height) / size.width))) : 0;
   const at = local({ x: center.x - LINK_CARD_WIDTH / 2, y: center.y - (pictureHeight + 110) / 2 });
-  let made: NodeId[] = [];
+  let card: NodeId = '';
   return editor.commit(tr('Ссылка'), (tx) => {
-    const card = tx.create('FRAME', parent, {
-      name: title,
-      x: Math.round(at.x),
-      y: Math.round(at.y),
-      width: LINK_CARD_WIDTH,
-      height: pictureHeight + 110,
-      cornerRadius: 12,
-      clipsContent: true,
-      fills: [solid(color('#FFFFFF'))],
-      strokes: [solid(color('#E3E3E3'))],
-      strokeWeight: 1,
-      strokeAlign: 'INSIDE',
-      effects: [{ type: 'DROP_SHADOW', color: { r: 0, g: 0, b: 0, a: 0.1 }, offset: { x: 0, y: 2 }, radius: 8, spread: 0, visible: true }],
-      layoutMode: 'VERTICAL',
-      sizingH: { mode: 'FIXED' },
-      sizingV: { mode: 'HUG' },
-      board: { kind: 'LINK', url },
-    });
-    if (bytes && size && preview?.image) {
-      tx.create('RECTANGLE', card, {
-        name: tr('Картинка'),
-        width: LINK_CARD_WIDTH,
-        height: pictureHeight,
-        sizingH: { mode: 'FILL' },
-        fills: [{ type: 'IMAGE', imageHash: tx.addBlob(bytes, preview.image.mime), scaleMode: 'FILL', scale: 1, opacity: 1, visible: true }],
-      });
-    }
-    const body = tx.create('FRAME', card, { name: tr('Текст'), fills: [], layoutMode: 'VERTICAL', itemSpacing: 6, paddingTop: 16, paddingBottom: 18, paddingLeft: 20, paddingRight: 20, sizingH: { mode: 'FILL' }, sizingV: { mode: 'HUG' }, width: LINK_CARD_WIDTH, height: 100 });
-    const text = (name: string, characters: string, fontSize: number, fill: string, extra: Record<string, unknown> = {}) =>
-      tx.create('TEXT', body, { name, characters, fontSize, fills: [solid(color(fill))], textAutoResize: 'HEIGHT', sizingH: { mode: 'FILL' }, width: LINK_CARD_WIDTH - 40, ...extra });
-    text(tr('Заголовок'), title, 18, '#1E1E1E', { fontWeight: 600, maxLines: 2, lineHeight: { unit: 'PERCENT', value: 125 } });
-    if (description && description !== title) text(tr('Описание'), description, 14, '#5C5C5C', { maxLines: 3, lineHeight: { unit: 'PERCENT', value: 140 } });
-    if (preview) text(tr('Адрес'), preview.site && preview.site !== host ? `${preview.site} · ${host}` : host, 13, '#4F5BD5', { maxLines: 1 });
-    made = [card];
+    card = addLinkCard(tx, parent, at, url, title, description, preview ? preview.site || host : '', bytes && size && preview?.image
+      ? { bytes, mime: preview.image.mime, height: pictureHeight } : undefined);
     return card;
-  }, () => made);
+  }, () => [card]);
+}
+
+/** A board card at a position in its parent's coordinates. */
+export function addLinkCard(tx: Transaction, parent: NodeId, at: Point, url: string, title: string, description: string, site = '',
+  image?: { bytes: Uint8Array; mime: string; height: number }): NodeId {
+  const pictureHeight = image?.height ?? 0;
+  const card = tx.create('FRAME', parent, {
+    name: title,
+    x: Math.round(at.x),
+    y: Math.round(at.y),
+    width: LINK_CARD_WIDTH,
+    height: pictureHeight + 110,
+    cornerRadius: 12,
+    clipsContent: true,
+    fills: [solid(color('#FFFFFF'))],
+    strokes: [solid(color('#E3E3E3'))],
+    strokeWeight: 1,
+    strokeAlign: 'INSIDE',
+    effects: [{ type: 'DROP_SHADOW', color: { r: 0, g: 0, b: 0, a: 0.1 }, offset: { x: 0, y: 2 }, radius: 8, spread: 0, visible: true }],
+    layoutMode: 'VERTICAL',
+    sizingH: { mode: 'FIXED' },
+    sizingV: { mode: 'HUG' },
+    board: { kind: 'LINK', url },
+  });
+  if (image) {
+    tx.create('RECTANGLE', card, {
+      name: tr('Картинка'),
+      width: LINK_CARD_WIDTH,
+      height: pictureHeight,
+      sizingH: { mode: 'FILL' },
+      fills: [{ type: 'IMAGE', imageHash: tx.addBlob(image.bytes, image.mime), scaleMode: 'FILL', scale: 1, opacity: 1, visible: true }],
+    });
+  }
+  const body = tx.create('FRAME', card, { name: tr('Текст'), fills: [], layoutMode: 'VERTICAL', itemSpacing: 6, paddingTop: 16, paddingBottom: 18, paddingLeft: 20, paddingRight: 20, sizingH: { mode: 'FILL' }, sizingV: { mode: 'HUG' }, width: LINK_CARD_WIDTH, height: 100 });
+  const text = (name: string, characters: string, fontSize: number, fill: string, extra: Record<string, unknown> = {}) =>
+    tx.create('TEXT', body, { name, characters, fontSize, fills: [solid(color(fill))], textAutoResize: 'HEIGHT', sizingH: { mode: 'FILL' }, width: LINK_CARD_WIDTH - 40, ...extra });
+  text(tr('Заголовок'), title, 18, '#1E1E1E', { fontWeight: 600, maxLines: 2, lineHeight: { unit: 'PERCENT', value: 125 } });
+  if (description && description !== title) text(tr('Описание'), description, 14, '#5C5C5C', { maxLines: 3, lineHeight: { unit: 'PERCENT', value: 140 } });
+  if (site) text(tr('Адрес'), site !== hostOf(url) ? `${site} · ${hostOf(url)}` : site, 13, '#4F5BD5', { maxLines: 1 });
+  return card;
 }
 
 /** The link a card points to, if the layer is a card. */
 export function linkOfCard(editor: Editor, id: NodeId): string | null {
   const role = editor.doc.get(id, 'board');
-  return role?.kind === 'LINK' ? (safeLink(role.url) ?? null) : null;
+  return role?.kind === 'LINK' ? (nativeBoardUrl(role.url) ?? safeLink(role.url)) : null;
+}
+
+function nativeBoardUrl(value: string): string | null {
+  if (location.protocol !== 'simmetrika:' || !value.startsWith('simmetrika://app/')) return null;
+  try {
+    const url = new URL(value);
+    return url.pathname === '/' && url.searchParams.has('file') ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export function openBoardLink(url: string): void {
+  const local = nativeBoardUrl(url);
+  if (local) location.assign(local);
+  else openLink(url);
 }
 
 /** Pastes or inserts a link: reads the page, then puts the card at the middle of the screen. */

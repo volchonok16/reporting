@@ -2,11 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as zlib from 'node:zlib';
 import { constants, deflateRawSync } from 'node:zlib';
+import { deserialize, serialize, type NodeId } from '#core';
+import { ApproximateTextMeasurer } from '#layout';
 import { zip } from '#render';
+import { Editor } from '../src/editor.ts';
 import { readCanvas, readFig, unzip } from '../src/fig/archive.ts';
 import { commandsToPaths, convertFig, networkToPaths, parseFontStyle } from '../src/fig/convert.ts';
+import { importFig } from '../src/fig/import.ts';
 import { decodeMessage, decodeSchema } from '../src/fig/kiwi.ts';
 import { zstdDecompress } from '../src/fig/zstd.ts';
+import { buildLibrary, linkFigmaLibrary, planFigmaLibraryLink, updateFromLibrary } from '../src/library.ts';
 
 /** Node 23.8+ has zstd: the reference for our decoder (older Node skips these checks). */
 const zstdCompressSync = (zlib as Partial<typeof zlib>).zstdCompressSync;
@@ -130,6 +135,10 @@ test('archive: canvas.fig with deflate and zstd chunks, inside a ZIP with pictur
   const fig = await readFig(archive);
   assert.equal(fig.kind, 'design');
   assert.deepEqual([...fig.images.keys()], ['abcdef']);
+  const imported = await importFig(new File([archive as Uint8Array<ArrayBuffer>], 'Example.fig'));
+  const reopened = deserialize(serialize(imported.doc));
+  assert.deepEqual(reopened.get(reopened.rootId, 'figImportReport'), imported.report);
+  assert.ok(imported.report.summary.length);
   await assert.rejects(readFig(new TextEncoder().encode('PK not really a zip')), /ZIP/);
 });
 
@@ -257,6 +266,9 @@ test('convert: pages, frames with auto layout, groups, shapes, texts with mixed 
   const fill = doc.get(photo!, 'fills')[0]!;
   assert.equal(fill.type, 'IMAGE');
   assert.equal(r.missingImages, 0);
+  const missing = convertFig({ message: { nodeChanges, blobs: [] }, images: new Map(), kind: 'design', version: 100 }, 'Без картинки');
+  assert.equal(missing.missingImages, 1);
+  assert.deepEqual([...missing.missingImageLayers].map((id) => missing.doc.get(id, 'name')), ['Фото']);
   const circle = doc.children(top[1]!)[0]!;
   assert.equal(doc.get(circle, 'strokeAlign'), 'INSIDE');
   assert.equal(doc.children(top[3]!).length, 1, 'an instance shows its component\'s layers');
@@ -380,6 +392,7 @@ test('convert: components, variants, instances with overrides and properties, li
   assert.deepEqual(doc.get(label!, 'propRefs'), { characters: '9:1' });
 
   const [card, cardInstance, ghost] = doc.children(doc.pages()[0]!);
+  assert.deepEqual(r.unlinkedLayers, [ghost]);
   assert.equal(doc.type(card!), 'COMPONENT');
   const button = doc.children(card!)[0]!;
   assert.equal(doc.type(button), 'INSTANCE');
@@ -400,6 +413,108 @@ test('convert: components, variants, instances with overrides and properties, li
 
   assert.equal(doc.type(ghost!), 'FRAME');
   assert.equal(doc.get(ghost!, 'width'), 40);
+
+  // Open the same source library and its consumers as three separate file exports.
+  const [documentNode, pageNode, hiddenNode, styleNode, setNode, medium, mediumLabel, icon, large] = nodeChanges;
+  const collectionId = g(10, 1);
+  const variableId = g(10, 2);
+  const aliasId = g(10, 3);
+  const light = g(10, 4);
+  const dark = g(10, 5);
+  const collection = {
+    type: 'VARIABLE_SET', guid: collectionId, key: 'library-collection', name: 'Theme',
+    variableSetModes: [{ id: light, name: 'Light' }, { id: dark, name: 'Dark' }],
+  };
+  const accent = { r: 0.1, g: 0.2, b: 0.3, a: 1 };
+  const variable = {
+    type: 'VARIABLE', guid: variableId, key: 'library-accent', variableSetID: { guid: collectionId },
+    variableResolvedType: 'COLOR', name: 'Accent', variableDataValues: { entries: [
+      { modeID: light, variableData: { value: { colorValue: { r: 1, g: 1, b: 1, a: 1 } } } },
+      { modeID: dark, variableData: { value: { colorValue: accent } } },
+    ] },
+  };
+  const alias = {
+    type: 'VARIABLE', guid: aliasId, key: 'library-button-color', variableSetID: { assetRef: { key: collection.key } },
+    variableResolvedType: 'COLOR', name: 'Button', variableDataValues: { entries: [light, dark].map((modeID) => ({
+      modeID, variableData: { value: { alias: { assetRef: { key: variable.key } } } },
+    })) },
+  };
+  const unused = { ...variable, guid: g(10, 6), key: 'library-unused', name: 'Unused accent' };
+  const importedSet = { ...setNode!, key: 'library-button-set' };
+  const sharedDefinitions = [
+    collection, variable, alias, unused, styleNode!,
+    { ...medium!, key: 'library-button-medium', fillPaints: [{ ...solid(0.2), colorVar: { value: { alias: { guid: aliasId } } } }] },
+    mediumLabel!, icon!, large!,
+  ];
+  const definitionNodes = [importedSet, ...sharedDefinitions];
+  const convert = (name: string, nodes: unknown[]) =>
+    convertFig({ message: { nodeChanges: nodes }, images: new Map(), kind: 'design', version: 100 }, name);
+  const source = convert('Published button library', [
+    documentNode!, pageNode!, hiddenNode!, { ...importedSet, parentIndex: at(page, '!'), name: 'Renamed button set' },
+    ...sharedDefinitions,
+  ]);
+  const library = { ...buildLibrary(source.doc), name: 'Published button library', fileId: 'figLibrary01', publishedAt: 1 };
+  assert.equal(library.components.length, 1);
+  assert.equal(library.components[0]?.variants, 2);
+  assert.equal(library.collections[0]?.figmaAssetKey, collection.key);
+  assert.ok(library.variables.some((entry) => entry.props.figmaAssetKey === unused.key));
+
+  const reference = {
+    guid: g(4, 1), parentIndex: at(page, '!'), type: 'INSTANCE', name: 'Button', size: { x: 80, y: 32 }, transform: tf(0, 0),
+    variableModeBySetMap: { entries: [{ variableSetID: { guid: collectionId }, variableModeID: dark }] },
+    symbolData: { symbolID: g(2, 2), symbolOverrides: [{ guidPath: { guids: [g(77, 5)] }, textData: { characters: 'Купить' } }] },
+  };
+  const first = convert('Consumer with a library snapshot', [documentNode!, pageNode!, hiddenNode!, ...definitionNodes, reference]);
+  const second = convert('Another consumer with a library snapshot', [documentNode!, pageNode!, hiddenNode!, ...definitionNodes, {
+    ...reference, symbolData: { symbolID: g(2, 2), symbolOverrides: [{ guidPath: { guids: [g(77, 5)] }, textData: { characters: 'Открыть' } }] },
+  }]);
+  const referenceOnly = convert('Consumer with an external reference', [documentNode!, pageNode!, reference]);
+  assert.equal(referenceOnly.unlinked, 1);
+  assert.deepEqual(referenceOnly.unlinkedLayers, referenceOnly.doc.children(referenceOnly.doc.pages()[0]!));
+  assert.equal(planFigmaLibraryLink(referenceOnly.doc, library).instances, 0);
+
+  const labelOf = (editor: Editor, instance: NodeId) => editor.doc.children(instance).find((id) => editor.doc.type(id) === 'TEXT')!;
+  const consumers = [[first, 'Купить'], [second, 'Открыть']] as const;
+  const editors = consumers.map(([consumer, text]) => {
+    const editor = new Editor(deserialize(serialize(consumer.doc)), new ApproximateTextMeasurer());
+    const instance = editor.doc.children(editor.pageId)[0]!;
+    const priorComponent = editor.doc.get(instance, 'mainComponent');
+    assert.equal(editor.doc.get(labelOf(editor, instance), 'characters'), text);
+    assert.deepEqual(editor.doc.get(instance, 'fills')[0], { type: 'SOLID', color: accent, opacity: 1, visible: true });
+    assert.equal(planFigmaLibraryLink(editor.doc, library).instances, 1);
+    assert.equal(planFigmaLibraryLink(editor.doc, { ...library, nodes: [...library.nodes, ...library.nodes.map((node) => ({ ...node, id: `duplicate:${node.id}` }))], components: [
+      ...library.components, ...library.components.map((entry) => ({ ...entry, id: `duplicate:${entry.id}` })),
+    ] }).instances, 0, 'ambiguous component names are not linked');
+    assert.ok(linkFigmaLibrary(editor, library) > 0);
+    assert.equal(editor.doc.get(instance, 'mainComponent'), library.components[0]!.component);
+    assert.deepEqual(editor.doc.get(instance, 'variableModes'), { [library.collections[0]!.id]: '10:5' });
+    assert.equal(editor.doc.get(instance, 'boundVariables')?.['fills/0'], library.variables.find((v) => v.props.figmaAssetKey === alias.key)?.id);
+    assert.deepEqual(editor.doc.get(instance, 'fills')[0], { type: 'SOLID', color: accent, opacity: 1, visible: true });
+    editor.undo();
+    assert.equal(editor.doc.get(instance, 'mainComponent'), priorComponent);
+    editor.redo();
+    assert.equal(editor.doc.get(instance, 'mainComponent'), library.components[0]!.component);
+    return { editor, instance, text };
+  });
+  const sourceEditor = new Editor(source.doc, new ApproximateTextMeasurer());
+  const sourceLabel = labelOf(sourceEditor, library.components[0]!.component);
+  for (const [publishedAt, fontSize] of [[2, 18], [3, 22]] as const) {
+    sourceEditor.commit('Edit button', (tx) => {
+      tx.set(sourceLabel, 'characters', 'Новый текст из библиотеки');
+      tx.set(sourceLabel, 'fontSize', fontSize);
+    });
+    const paint = { ...accent, r: publishedAt / 10 };
+    const sourceAccent = library.variables.find((v) => v.props.figmaAssetKey === variable.key)!.id;
+    assert.ok(sourceEditor.variables.setValue(sourceAccent, '10:5', paint));
+    const updated = { ...buildLibrary(source.doc), name: library.name, fileId: library.fileId, publishedAt };
+    for (const { editor, instance, text } of editors) {
+      assert.equal(updateFromLibrary(editor, updated), 1);
+      const label = labelOf(editor, instance);
+      assert.equal(editor.doc.get(label, 'characters'), text);
+      assert.equal(editor.doc.get(label, 'fontSize'), fontSize);
+      assert.deepEqual(editor.doc.get(instance, 'fills')[0], { type: 'SOLID', color: paint, opacity: 1, visible: true });
+    }
+  }
 });
 
 test('convert: a Figma grid becomes our grid — tracks by their order, layers in their cells', () => {
@@ -465,4 +580,109 @@ test('a FigJam board comes over as a board: stickies, shapes with text and conne
   assert.equal(role.end.x, 400, 'to the diamond’s left side');
   const label = [...doc.children(page)].find((id) => doc.get(id, 'board')?.kind === 'CONNECTOR_LABEL');
   assert.ok(label, 'the connector’s text is its label');
+});
+
+test('convert: scalar variables keep values and bindings and report unresolved aliases', () => {
+  const g = (localID: number) => ({ sessionID: 1, localID });
+  const parentIndex = (id: number, position: string) => ({ guid: g(id), position });
+  const mode = g(10);
+  const variable = (id: number, name: string, type: string, value: Record<string, unknown>) => ({
+    type: 'VARIABLE', guid: g(id), name, variableResolvedType: type, variableSetID: { guid: g(2) },
+    variableDataValues: { entries: [{ modeID: mode, variableData: { value } }] },
+  });
+  const binding = (variableField: string, id: number) => ({ variableField, variableData: { value: { alias: { guid: g(id) } } } });
+  const nodeChanges = [
+    { type: 'DOCUMENT', guid: g(0) },
+    { type: 'CANVAS', guid: g(1), parentIndex: parentIndex(0, '!') },
+    { type: 'VARIABLE_SET', guid: g(2), name: 'Тема', variableSetModes: [{ id: mode, name: 'Основной' }] },
+    variable(3, 'Width', 'FLOAT', { floatValue: 220 }),
+    variable(4, 'Label', 'STRING', { textValue: '' }),
+    variable(5, 'Visible', 'BOOLEAN', { boolValue: false }),
+    variable(6, 'Broken', 'FLOAT', { alias: { guid: g(99) } }),
+    {
+      type: 'TEXT', name: 'Label', guid: g(7), parentIndex: parentIndex(1, '!'),
+      size: { x: 100, y: 30 }, textData: { characters: 'Fallback' },
+      variableConsumptionMap: { entries: [binding('WIDTH', 3), binding('TEXT_DATA', 4), binding('VISIBLE', 5), binding('HEIGHT', 99)] },
+    },
+  ];
+  const { doc, skipped } = convertFig({ message: { nodeChanges }, images: new Map(), kind: 'design', version: 100 }, 'Variables');
+  const label = doc.children(doc.pages()[0]!)[0]!;
+  assert.equal(doc.get(label, 'width'), 220);
+  assert.equal(doc.get(label, 'characters'), '');
+  assert.equal(doc.get(label, 'visible'), false);
+  assert.equal(doc.get(label, 'height'), 30);
+  assert.equal(doc.children(doc.collections()[0]!).length, 4);
+  assert.equal(skipped.get('VARIABLE_VALUE'), 1);
+  assert.equal(skipped.get('VARIABLE_BINDING'), 1);
+});
+
+test('convert: imported corner, border, size limit and font style bindings remain editable and publish all tokens', () => {
+  const g = (localID: number) => ({ sessionID: 2, localID });
+  const mode = g(10);
+  const variable = (id: number, name: string, value: Record<string, unknown>, type = 'FLOAT') => ({
+    type: 'VARIABLE', guid: g(id), name, variableResolvedType: type, variableSetID: { guid: g(2) },
+    variableDataValues: { entries: [{ modeID: mode, variableData: { value } }] },
+  });
+  const variableData = (id: number) => ({ value: { alias: { guid: g(id) } } });
+  const binding = (variableField: string, id: number) => ({ variableField, variableData: variableData(id) });
+  const nodeChanges = [
+    { type: 'DOCUMENT', guid: g(0) },
+    { type: 'CANVAS', guid: g(1), parentIndex: { guid: g(0), position: '!' } },
+    { type: 'VARIABLE_SET', guid: g(2), name: 'Local tokens without publish keys', variableSetModes: [{ id: mode, name: 'Default' }] },
+    variable(3, 'Top corner', { floatValue: 12 }),
+    variable(4, 'Bottom corner', { floatValue: 8 }),
+    variable(5, 'Border', { floatValue: 3 }),
+    variable(6, 'Maximum width', { floatValue: 240 }),
+    variable(7, 'Font style', { textValue: 'Semi Bold Italic' }, 'STRING'),
+    variable(8, 'Unused', { floatValue: 32 }),
+    variable(9, 'Outline color', { colorValue: { r: 0.2, g: 0.4, b: 0.6, a: 1 } }, 'COLOR'),
+    {
+      type: 'FRAME', name: 'Card', guid: g(11), parentIndex: { guid: g(1), position: '!' }, cornerRadius: 4, strokeWeight: 2,
+      strokePaints: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0, a: 1 } }],
+      variableConsumptionMap: { entries: [
+        binding('RECTANGLE_TOP_RIGHT_CORNER_RADIUS', 3), binding('RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS', 4),
+        binding('BORDER_LEFT_WEIGHT', 5), binding('MAX_WIDTH', 6),
+      ] },
+    },
+    {
+      type: 'TEXT', name: 'Label', guid: g(12), parentIndex: { guid: g(11), position: '!' }, textData: { characters: 'Label' },
+      strokeWeight: 0, strokePaints: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1, a: 1 }, colorVar: variableData(9) }],
+      variableConsumptionMap: { entries: [
+        { variableField: 'FONT_STYLE', variableData: { value: { fontStyleValue: { asString: variableData(7) } } } },
+      ] },
+    },
+  ];
+  const result = convertFig({ message: { nodeChanges }, images: new Map(), kind: 'design', version: 100 }, 'USWDS-style tokens');
+  const doc = deserialize(serialize(result.doc));
+  const editor = new Editor(doc, new ApproximateTextMeasurer());
+  const frame = doc.children(editor.pageId)[0]!;
+  const text = doc.children(frame)[0]!;
+  const variables = doc.children(doc.collections()[0]!);
+  assert.equal(result.skipped.size, 0);
+  assert.deepEqual(doc.get(frame, 'cornerRadii'), [4, 12, 4, 8]);
+  assert.deepEqual(doc.get(frame, 'strokeWeights'), [2, 2, 2, 3]);
+  assert.deepEqual(doc.get(frame, 'maxWidth'), { unit: 'PX', value: 240 });
+  assert.equal(doc.get(text, 'fontWeight'), 600);
+  assert.equal(doc.get(text, 'italic'), true);
+  assert.equal(doc.get(text, 'strokeWeight'), 0);
+  assert.deepEqual(doc.get(text, 'strokes')[0], { type: 'SOLID', color: { r: 0.2, g: 0.4, b: 0.6, a: 1 }, opacity: 1, visible: true });
+
+  editor.commit('Edit one corner and the weight', (tx) => {
+    tx.set(frame, 'cornerRadii', [4, 16, 4, 8]);
+    tx.set(text, 'fontWeight', 800);
+  });
+  assert.deepEqual(doc.get(frame, 'boundVariables'), {
+    'cornerRadii/3': variables[1], 'strokeWeights/3': variables[2], maxWidth: variables[3],
+  });
+  assert.deepEqual(doc.get(text, 'boundVariables'), { 'fontStyle/italic': variables[4], 'strokes/0': variables[6] });
+  editor.variables.setValue(variables[1]!, '2:10', 10);
+  editor.variables.setValue(variables[4]!, '2:10', 'Regular');
+  assert.deepEqual(doc.get(frame, 'cornerRadii'), [4, 16, 4, 10]);
+  assert.equal(doc.get(text, 'fontWeight'), 800);
+  assert.equal(doc.get(text, 'italic'), false);
+
+  const publication = buildLibrary(doc);
+  assert.equal(publication.collections.length, 1);
+  assert.equal(publication.variables.length, 7);
+  assert.ok(publication.variables.some((entry) => entry.props.name === 'Unused'));
 });

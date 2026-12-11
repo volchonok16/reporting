@@ -66,7 +66,7 @@ import { safeLink, type Document, type GradientPaint, type NodeId, type Paint, t
 import { gradientGrid, gradientPixels } from './gradients.ts';
 import { apply, capShape, intersects, invert, isVariableStroke, multiply, nodeTransform, openEnds, shapePaths, sideStrokeRegion, type Matrix } from '#geometry';
 import { dashOf, rectRadii, sideWeights } from './stroke.ts';
-import { isSketched, lineOffset, nodePaths, sketchOf, textStyleOf, vectorDrawing, type TextMeasurer } from '#layout';
+import { isSketched, lineOffset, nodePaths, sketchOf, textBlockTop, textStyleOf, vectorDrawing, type TextMeasurer } from '#layout';
 import { variableStrokeOf } from '#layout';
 import type { Canvas2DRenderer } from './canvas-renderer.ts';
 import { needsPicture, rasterize } from './export.ts';
@@ -77,6 +77,15 @@ const n = (v: number) => {
   const r = Math.round(v * 1000) / 1000;
   return Object.is(r, -0) ? '0' : String(r);
 };
+/** PDF shadings here only encode color and require strictly increasing stitching bounds. */
+function gradientNeedsPicture(p: Paint): boolean {
+  if (!p.visible || p.type === 'SOLID' || p.type === 'IMAGE' || p.type === 'PATTERN') return false;
+  if (p.stops.some((stop) => stop.color.a < 1)) return true;
+  if (p.type !== 'GRADIENT_LINEAR' && p.type !== 'GRADIENT_RADIAL') return false;
+  const positions = p.stops.map((stop) => n(Math.min(1, Math.max(0, stop.position))));
+  return new Set(positions).size !== positions.length;
+}
+
 const IDENTITY: Matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 
 interface PageResources {
@@ -460,9 +469,8 @@ class PageWriter {
     const style = textStyleOf(d, id);
     const autoWidth = d.get(id, 'textAutoResize') === 'WIDTH_AND_HEIGHT';
     const { layout } = this.measurer.measure(style, autoWidth ? null : w);
-    const valign = d.get(id, 'textAlignV');
     const align = d.get(id, 'textAlignH');
-    const top = valign === 'CENTER' ? (h - layout.height) / 2 : valign === 'BOTTOM' ? h - layout.height : 0;
+    const top = textBlockTop(d.get(id, 'textAlignV'), h, layout.height);
     const fontRef = this.font();
     this.res.fonts.set('FText', fontRef);
     const saved = this.save();
@@ -512,13 +520,14 @@ class PageWriter {
     // A text on a path: each letter turned its own way — a picture (its letters are drawn as on the canvas).
     // A warped layer (mockups) is a stretched picture too.
     const special = (blend !== 'PASS_THROUGH' && blend !== 'NORMAL') || (type === 'TEXT' && d.get(id, 'textPath') !== null) || needsPicture(d, id);
-    // A frame with a shadow or blur: its own look as a picture, its content still vector.
-    const frameWithEffects = effects && !special && !masks && (type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE' || type === 'COMPONENT_SET') && !d.get(id, 'effects').some((e) => e.visible && e.type === 'LAYER_BLUR');
-    if ((effects && !frameWithEffects) || special || masks) {
+    const gradientPicture = type !== 'TEXT' && [...d.get(id, 'fills'), ...d.get(id, 'strokes')].some(gradientNeedsPicture);
+    // Rasterize the frame's own appearance separately so text and child shapes retain their PDF representation.
+    const framePicture = (effects || gradientPicture) && !special && !masks && (type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE' || type === 'COMPONENT_SET') && !d.get(id, 'effects').some((e) => e.visible && e.type === 'LAYER_BLUR');
+    if (((effects || gradientPicture) && !framePicture) || special || masks) {
       this.rasterNode(id);
       return;
     }
-    if (frameWithEffects) {
+    if (framePicture) {
       this.rasterNode(id, false);
       const saved = this.save();
       this.transform(nodeTransform(d.get(id, 'x'), d.get(id, 'y'), d.get(id, 'rotation')));

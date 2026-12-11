@@ -24,8 +24,11 @@ export class CursorChat {
   onMessage: (text: string | null) => void = () => {};
 
   constructor() {
-    this.input = h('input', { class: 'cursor-chat-input', type: 'text', maxlength: CHAT_LIMIT, placeholder: tr('Сообщение'), spellcheck: false, 'aria-label': tr('Чат курсором: сообщение видят все в файле') });
-    this.el = h('div', { class: 'cursor-chat', hidden: true }, this.input);
+    this.input = h('input', { class: 'cursor-chat-input', type: 'text', maxlength: CHAT_LIMIT, placeholder: tr('Сообщение у курсора'), spellcheck: false, 'aria-label': tr('Сообщение у курсора'), 'aria-describedby': 'cursor-chat-hint' });
+    this.el = h('div', { class: 'cursor-chat', hidden: true }, h('div', { class: 'cursor-chat-card' },
+      this.input,
+      h('small', { class: 'cursor-chat-hint', id: 'cursor-chat-hint' }, tr('Участники на этой странице видят текст сразу. Enter — оставить на 5 секунд, Esc — убрать.')),
+    ));
     this.input.addEventListener('input', () => {
       this.clearLinger();
       this.restartIdle();

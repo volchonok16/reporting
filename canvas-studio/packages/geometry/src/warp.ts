@@ -3,7 +3,7 @@
 // (0..1 of its width and height); the renderer draws the picture through a mesh
 // of small triangles following `warpPoint`.
 
-import type { Vec, Warp } from '#core';
+import type { NodeType, Vec, Warp } from '#core';
 import type { Point } from './rect.ts';
 
 export const UNWARPED_CORNERS: [Vec, Vec, Vec, Vec] = [
@@ -17,6 +17,137 @@ export function defaultWarp(type: Warp['type']): Warp {
   return type === 'PERSPECTIVE'
     ? { type, corners: UNWARPED_CORNERS.map((c) => ({ ...c })) as [Vec, Vec, Vec, Vec] }
     : { type, axis: 'VERTICAL', bend: 140, tilt: 0.1, taper: 0, shade: 0.3 };
+}
+
+type PerspectiveWarp = Extract<Warp, { type: 'PERSPECTIVE' }>;
+type Orientation = NonNullable<PerspectiveWarp['orientation']>;
+
+export function canExtrude(type: NodeType): boolean {
+  return type === 'RECTANGLE' || type === 'ELLIPSE' || type === 'POLYGON' || type === 'STAR';
+}
+
+/** Projects a layer-space point and retains its camera depth for sorting the walls. */
+export function perspectiveProjector({ x, y, z, depth }: Orientation) {
+  const radians = Math.PI / 180;
+  const awayFromEdge = (angle: number) => Math.abs(angle) === 90 ? angle + 0.01 : angle;
+  const sinX = Math.sin(awayFromEdge(x) * radians), cosX = Math.cos(awayFromEdge(x) * radians);
+  const sinY = Math.sin(awayFromEdge(y) * radians), cosY = Math.cos(awayFromEdge(y) * radians);
+  const sinZ = Math.sin(z * radians), cosZ = Math.cos(z * radians);
+  return (point: Point, distance = 0) => {
+    const u = point.x - 0.5;
+    const v = point.y - 0.5;
+    const py = v * cosX - distance * sinX;
+    const pz = v * sinX + distance * cosX;
+    const px = u * cosY + pz * sinY;
+    const cameraDepth = pz * cosY - u * sinY;
+    const factor = 1 / Math.max(0.35, 1 + (depth / 100 * 0.6) * cameraDepth);
+    return { x: 0.5 + (px * cosZ - py * sinZ) * factor, y: 0.5 + (px * sinZ + py * cosZ) * factor, cameraDepth };
+  };
+}
+
+export function rotatePerspective(warp: PerspectiveWarp, orientation: Orientation): PerspectiveWarp | null {
+  const base = warp.orientation ? warp.orientationBase : warp.corners;
+  const project = perspectiveProjector(orientation);
+  const corners = (base ?? UNWARPED_CORNERS).map((point) => {
+    const { x, y } = project(point);
+    return { x, y };
+  }) as PerspectiveWarp['corners'];
+  return isConvexQuad(corners) ? { ...warp, corners, orientation, orientationBase: base } : null;
+}
+
+export function perspectiveThickness(warp: PerspectiveWarp, thickness: number): PerspectiveWarp | null {
+  const orientation = warp.orientation ?? { x: 0, y: 0, z: 0, depth: 0 };
+  const faceOn = Math.abs(Math.sin(orientation.x * Math.PI / 180)) < 1e-6
+    && Math.abs(Math.sin(orientation.y * Math.PI / 180)) < 1e-6;
+  const tilted = thickness > 0 && faceOn
+    ? rotatePerspective(warp, { ...orientation, x: orientation.x + 22, y: orientation.y + 32 })
+    : warp;
+  return tilted ? { ...tilted, thickness } : null;
+}
+
+/** Keeps an extruded shape solid when its projected front corners are edited. */
+export function withPerspectiveCorners(warp: PerspectiveWarp, corners: PerspectiveWarp['corners']): PerspectiveWarp | null {
+  const orientation = warp.orientation;
+  if (!orientation || !warp.thickness) {
+    return { type: 'PERSPECTIVE', corners, ...(warp.thickness ? { thickness: warp.thickness } : {}), ...(warp.sideColor ? { sideColor: warp.sideColor } : {}) };
+  }
+
+  const project = perspectiveProjector({ ...orientation, depth: 0 });
+  const u = project({ x: 1.5, y: 0.5 });
+  const v = project({ x: 0.5, y: 1.5 });
+  const strength = orientation.depth / 100 * 0.6;
+  const base: Vec[] = [];
+  for (const point of corners) {
+    const x = point.x - 0.5, y = point.y - 0.5;
+    const a = u.x - 0.5 - x * strength * u.cameraDepth;
+    const b = v.x - 0.5 - x * strength * v.cameraDepth;
+    const c = u.y - 0.5 - y * strength * u.cameraDepth;
+    const d = v.y - 0.5 - y * strength * v.cameraDepth;
+    const det = a * d - b * c;
+    if (Math.abs(det) < 1e-9) return null;
+    const bx = (x * d - y * b) / det, by = (a * y - c * x) / det;
+    if (1 + strength * (bx * u.cameraDepth + by * v.cameraDepth) < 0.35) return null;
+    base.push({ x: 0.5 + bx, y: 0.5 + by });
+  }
+  if (!isConvexQuad(base)) return null;
+  return { ...warp, corners, orientationBase: base as PerspectiveWarp['corners'] };
+}
+
+export function extrusionBack(warp: Warp): PerspectiveWarp['corners'] | null {
+  if (warp.type !== 'PERSPECTIVE' || !warp.orientation) return null;
+  const thickness = warp.thickness ?? 0;
+  if (!Number.isFinite(thickness) || thickness <= 0) return null;
+  const project = perspectiveProjector(warp.orientation);
+  const cornersAt = (distance: number) => (warp.orientationBase ?? UNWARPED_CORNERS).map((point) => {
+    const { x, y } = project(point, distance);
+    return { x, y };
+  }) as PerspectiveWarp['corners'];
+  let far = Math.min(thickness, 100) / 100;
+  const rear = cornersAt(far);
+  if (isConvexQuad(rear)) return rear;
+  // Near the eye, the camera's projection clamp can fold the rear quadrilateral.
+  // Keep the deepest valid rear face along this extrusion.
+  let near = 0;
+  let valid = warp.corners;
+  for (let i = 0; i < 12; i++) {
+    const mid = (near + far) / 2;
+    const trial = cornersAt(mid);
+    if (isConvexQuad(trial)) {
+      valid = trial;
+      near = mid;
+    } else {
+      far = mid;
+    }
+  }
+  return valid;
+}
+
+export function projectedArea(points: readonly Point[]): number {
+  return points.reduce((sum, a, i) => {
+    const b = points[(i + 1) % points.length]!;
+    return sum + a.x * b.y - a.y * b.x;
+  }, 0) / 2;
+}
+
+/** Mirrors the outline and the coordinates used to sample the layer texture. */
+export function mirrorWarp(warp: Warp, axis: 'H' | 'V'): Warp {
+  if (warp.type === 'CYLINDER') {
+    const along = warp.axis === 'VERTICAL' ? axis === 'V' : axis === 'H';
+    return along ? { ...warp, tilt: -warp.tilt, taper: -warp.taper } : warp;
+  }
+  const order = axis === 'H' ? [1, 0, 3, 2] : [3, 2, 1, 0];
+  const mirror = (corners: typeof warp.corners): typeof warp.corners =>
+    order.map((i) => {
+      const { x, y } = corners[i]!;
+      return axis === 'H' ? { x: 1 - x, y } : { x, y: 1 - y };
+    }) as typeof warp.corners;
+  const o = warp.orientation;
+  return {
+    ...warp,
+    corners: mirror(warp.corners),
+    ...(warp.orientationBase ? { orientationBase: mirror(warp.orientationBase) } : {}),
+    ...(o ? { orientation: { ...o, x: axis === 'H' ? o.x : -o.x, y: axis === 'H' ? -o.y : o.y, z: -o.z } } : {}),
+  };
 }
 
 /** A projective map of the unit square onto four corners (top-left, top-right, bottom-right, bottom-left). */
@@ -118,7 +249,7 @@ export function warpOutline(warp: Warp, steps = 16): Point[] {
 
 /** The box of the warped layer in unit space. */
 export function warpExtent(warp: Warp): { minX: number; minY: number; maxX: number; maxY: number } {
-  const pts = warpOutline(warp);
+  const pts = [...warpOutline(warp), ...(extrusionBack(warp) ?? [])];
   return {
     minX: Math.min(0, ...pts.map((p) => p.x)),
     minY: Math.min(0, ...pts.map((p) => p.y)),
@@ -129,7 +260,7 @@ export function warpExtent(warp: Warp): { minX: number; minY: number; maxX: numb
 
 /** True when the warp changes nothing (corners in place, a flat cylinder). */
 export function isIdentityWarp(warp: Warp): boolean {
-  if (warp.type === 'PERSPECTIVE') return warp.corners.every((c, i) => Math.abs(c.x - UNWARPED_CORNERS[i]!.x) < 1e-6 && Math.abs(c.y - UNWARPED_CORNERS[i]!.y) < 1e-6);
+  if (warp.type === 'PERSPECTIVE') return !extrusionBack(warp) && warp.corners.every((c, i) => Math.abs(c.x - UNWARPED_CORNERS[i]!.x) < 1e-6 && Math.abs(c.y - UNWARPED_CORNERS[i]!.y) < 1e-6);
   return warp.bend <= 0 && warp.tilt === 0 && warp.taper === 0;
 }
 

@@ -11,6 +11,10 @@ import { nameLayers, unnamedLayers, writableTexts, writeTexts } from './ai-text.
 import { AiMissingError, toastAiError } from './own-ai.ts';
 import type { Editor } from './editor.ts';
 import { IS_MAC } from './keyboard.ts';
+import { topicStickies } from './board-smart.ts';
+import { isSlides, slideIds } from './slides.ts';
+import { STICKY_AI_MAX } from '../../core/src/ai-actions.ts';
+import { AiTransferCancelled } from './ui/ai-transfer.ts';
 
 export interface SmartAction {
   /** The command that does it (commands.ts). */
@@ -39,10 +43,21 @@ export function textStyleName(size: number): string {
 }
 
 export function smartActions(editor: Editor): SmartMenu {
-  // A board has no ✦: its sorting is on the bar over the selected stickies (BUG-071).
-  if (isBoard(editor.doc)) return { heading: '', actions: [], empty: '' };
   const d = editor.doc;
   if (d.readOnly) return { heading: '', actions: [], empty: tr('Только просмотр: умные действия меняют файл.') };
+  if (isBoard(d)) {
+    const count = topicStickies(editor).length;
+    return {
+      heading: tr('Магия на доске'),
+      actions: count >= 2 && count <= STICKY_AI_MAX ? [{
+        command: 'smart.stickyTopics',
+        title: tr('Сгруппировать стикеры по темам'),
+        desc: tr('Предложит разделы по смыслу {0} выделенных стикеров', count),
+      }] : [],
+      empty: tr('Выделите от 2 до {0} стикеров с текстом.', STICKY_AI_MAX),
+    };
+  }
+  const slides = isSlides(d);
   const ids = editor.topLevelSelection();
   const roots = ids.length ? ids : [...d.children(editor.pageId)];
   // Only what works well (28 October): a layout from a description, tidying, names. The rest
@@ -50,7 +65,15 @@ export function smartActions(editor: Editor): SmartMenu {
   // commands stay in the palette. Screen templates moved to «Макеты, иконки, контент».
   const actions: SmartAction[] = [];
 
-  if (ids.length === 0) {
+  if (slides) {
+    actions.push(
+      { command: 'smart.slideDraft', title: tr('Презентация по тексту'), desc: tr('Соберите черновик из 3–6 слайдов в теме файла') },
+      { command: 'smart.generate', title: tr('Слайд по описанию'), desc: tr('Создайте один слайд и проверьте превью перед добавлением') },
+    );
+    if (slideIds(d, editor.pageId).length > 1) {
+      actions.push({ command: 'slides.refineDeck', title: tr('Доработать всю презентацию…'), desc: tr('ИИ анализирует все слайды и вносит правки по общему плану') });
+    }
+  } else if (ids.length === 0) {
     actions.push({ command: 'smart.generate', title: tr('Макет по описанию'), desc: tr('Опишите экран словами, и нейросеть сверстает его слоями') });
   }
 
@@ -65,6 +88,8 @@ export function smartActions(editor: Editor): SmartMenu {
   const slide = ids.length === 0 ? editor.slideStage?.current() : null;
   if (slide && d.store.isAlive(slide) && d.children(slide).length > 0) {
     actions.push({ command: 'smart.editLayout', title: tr('Изменить слайд по описанию'), desc: tr('Скажите словами, что улучшить: нейросеть переделает «{0}», заметки и тема останутся', String(d.get(slide, 'name'))) });
+  } else if (ids.length > 1 && ids.every((id) => d.type(id) === 'FRAME' && (editor.canTransform(id) || editor.isSlide(id)))) {
+    actions.push({ command: 'smart.editLayout', title: tr('Изменить несколько фреймов'), desc: tr('Одна правка для {0} фреймов или слайдов', ids.length) });
   } else if (ids.length === 1 && d.type(ids[0]!) === 'FRAME' && d.children(ids[0]!).length > 0 && (editor.canTransform(ids[0]!) || editor.isSlide(ids[0]!))) {
     actions.push({ command: 'smart.editLayout', title: tr('Изменить по описанию'), desc: tr('Скажите словами, что поправить: нейросеть переделает «{0}», а вы сравните до и после', String(d.get(ids[0]!, 'name'))) });
   }
@@ -89,6 +114,12 @@ export function smartActions(editor: Editor): SmartMenu {
         },
       },
     });
+  }
+  if (!slides && ids.length === 1 && d.type(ids[0]!) === 'FRAME' && texts > 0) {
+    actions.push({ command: 'smart.screenStates', title: tr('Проверить состояния экрана'), desc: tr('Подскажет, где проверить загрузку, пустой список, ошибку и другие состояния') });
+  }
+  if (!slides) {
+    actions.push({ command: 'prototype.userTests', title: tr('Сводка юзабилити-теста'), desc: tr('Откройте результаты теста и соберите выводы по заданию') });
   }
 
   // Names by what a layer is: «Rectangle 23» → «Карточка тарифа» — the model names them all, the rules stand behind it (ai-text.ts).
@@ -128,6 +159,7 @@ export function renameLayers(editor: Editor): void {
   editor.track(tr('Нейросеть называет слои…'), roots, nameLayers(editor, roots)).then(
     (n) => editor.toast(n ? tr('Переименовано слоёв: {0}. Отменить — {1}.', n, undoKey()) : tr('Нейросеть оставила имена как есть.')),
     (error: unknown) => {
+      if (error instanceof AiTransferCancelled) return;
       const why = error instanceof Error ? error.message : String(error);
       const n = editor.autoName();
       if (error instanceof AiMissingError) toastAiError(editor, error, n ? tr('Назвал по правилам: {0}. ', n) : '');

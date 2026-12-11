@@ -12,7 +12,7 @@
 
 import type { Timestamp } from './clock.ts';
 import type { Op } from './ops.ts';
-import { BASE_DEFAULTS, isPropKey, type NodeProps, type NodeType, type PropKey } from './schema.ts';
+import { BASE_DEFAULTS, isPropKey, type FigImportReport, type NodeProps, type NodeType, type PropKey } from './schema.ts';
 
 export const LIMITS = {
   /** A file opened from disk. */
@@ -45,6 +45,14 @@ const ENUM_VALUE = /^[A-Za-z0-9_-]{1,64}$/;
 const NULLABLE: ReadonlySet<string> = new Set<string>([]);
 
 const isId = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= LIMITS.idLength;
+
+export function isFigImportReport(value: unknown): value is FigImportReport {
+  if (!value || typeof value !== 'object' || !plainData(value)) return false;
+  const { summary, issues } = value as Partial<FigImportReport>;
+  return Array.isArray(summary) && summary.every((line) => typeof line === 'string') &&
+    Array.isArray(issues) && issues.every((issue) => !!issue && typeof issue.message === 'string' &&
+      Array.isArray(issue.layers) && issue.layers.every(isId));
+}
 
 /** Plain JSON data within the limits (a copy is not made: JSON.parse output is plain already). */
 export function plainData(value: unknown): boolean {
@@ -79,6 +87,11 @@ export function plainData(value: unknown): boolean {
 export function validProp(key: PropKey, value: unknown): boolean {
   const def = (BASE_DEFAULTS as unknown as Record<string, unknown>)[key];
   if (value === null) return def === null || NULLABLE.has(key);
+  if (key === 'slideJumpTarget' || key === 'figmaAssetKey') return typeof value === 'string' && value.length <= LIMITS.idLength;
+  if (key === 'deckGuideMarginX' || key === 'deckGuideMarginY') return typeof value === 'number' && value >= 0 && value < 50;
+  if (key === 'deckGuides') return Array.isArray(value) && value.length <= 48 && plainData(value) && value.every((line) =>
+    line && (line.axis === 'X' || line.axis === 'Y') && Number.isFinite(line.offset) && line.offset > 0 && line.offset < 100);
+  if (key === 'figImportReport') return isFigImportReport(value);
   switch (typeof def) {
     case 'number':
       return typeof value === 'number' && Number.isFinite(value);

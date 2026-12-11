@@ -5,8 +5,8 @@
 
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
-import { extname, join, normalize, sep } from 'node:path';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { basename, dirname, extname, join, normalize, relative, sep } from 'node:path';
 import type { ServerResponse } from 'node:http';
 import { frameAncestorsCsp, securityHeaders } from './http.ts';
 
@@ -19,6 +19,8 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.webm': 'video/webm',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
@@ -31,7 +33,7 @@ const MIME: Record<string, string> = {
 };
 
 export interface Transform {
-  transformTs(source: string): string;
+  transformTs(source: string, options?: { sourcePath: string }): string;
   transformHtml(source: string): string;
 }
 
@@ -182,21 +184,56 @@ export function legalFile(path: string): string | null {
   return m ? `apps/web/legal/${m[2]}${m[1] ? '-en' : ''}.html` : null;
 }
 
+const releaseDirectories = new Map<string, Promise<Map<string, string>>>();
+
+/** Map cs-build hash → dist/ for /b/{hash}/… assets (current + retained releases). */
+function deployedBuilds(root: string): Promise<Map<string, string>> {
+  const cached = releaseDirectories.get(root);
+  if (cached) return cached;
+  const load = async () => {
+    const releases = dirname(root);
+    const candidates = basename(releases) === 'releases' && /^\d{8}-\d{6}$/.test(basename(root))
+      ? (await readdir(releases).catch(() => [])).filter((name) => /^\d{8}-\d{6}$/.test(name)).map((name) => join(releases, name))
+      : [];
+    const builds = new Map<string, string>();
+    for (const candidate of [...candidates, root]) {
+      const dist = join(candidate, 'dist');
+      const html = await readFile(join(dist, 'index.html'), 'utf8').catch(() => '');
+      const version = /<meta name="cs-build" content="([0-9a-f]{12})"/.exec(html)?.[1];
+      if (version) builds.set(version, dist);
+    }
+    return builds;
+  };
+  const builds = load();
+  releaseDirectories.set(root, builds);
+  return builds;
+}
+
 export async function serveStatic(path: string, res: ServerResponse, options: StaticOptions): Promise<boolean> {
-  const base = options.dev ? options.root : join(options.root, 'dist');
+  let base = options.dev ? options.root : join(options.root, 'dist');
   let clean: string;
   try {
     clean = decodeURIComponent(path);
   } catch {
     return false;
   }
+  // HTML/SW address assets as /b/{cs-build}/apps|packages/… — strip prefix and resolve dist.
+  const versioned = /^\/b\/([0-9a-f]{12})(?=\/)/.exec(clean);
+  if (versioned) {
+    if (!options.dev) {
+      const dist = (await deployedBuilds(options.root)).get(versioned[1]!);
+      if (!dist) return false;
+      base = dist;
+    }
+    clean = clean.slice(versioned[0].length);
+  }
   const legal = legalFile(clean);
-  const isIndex = !legal && (clean === '/' || clean === '/index.html' || !extname(clean));
+  const isIndex = !legal && (clean === '/' || clean === '/index.html' || (!extname(clean) && !basename(clean).startsWith('.')));
   const file = legal ? join(base, legal) : isIndex ? (options.dev ? join(options.root, 'apps/web/index.html') : join(base, 'index.html')) : normalize(join(base, clean));
   if (!file.startsWith(base.endsWith(sep) ? base : base + sep)) return false;
   // Server-only code and data never go to the browser.
   const rel = file.slice(base.length);
-  if (/[\\/](packages[\\/]server|apps[\\/]server|data|tools|\.git)([\\/]|$)/.test(rel) || /[\\/]\./.test(rel)) return false;
+  if (/[\\/](packages[\\/]server|apps[\\/]server|data|tools|\.git)([\\/]|$)/.test(rel) || /[\\/]\./.test(rel) || /[\\/](?:env\.txt|[^\\/]+\.env)$/i.test(rel)) return false;
   try {
     const info = await stat(file);
     if (!info.isFile()) return false;
@@ -205,13 +242,15 @@ export async function serveStatic(path: string, res: ServerResponse, options: St
   }
   const ext = extname(file);
   let body: Buffer = await readFile(file);
-  if (options.dev && ext === '.ts') body = Buffer.from(options.dev.transformTs(body.toString('utf8')));
+  if (options.dev && ext === '.ts') body = Buffer.from(options.dev.transformTs(body.toString('utf8'), { sourcePath: relative(base, file) }));
   if (options.dev && ext === '.html') body = Buffer.from(options.dev.transformHtml(body.toString('utf8')));
   securityHeaders(res, ext === '.html' ? cspFor(body.toString('utf8'), options.ai ?? null) : undefined);
   const headers: Record<string, string | number> = {
     'Content-Type': MIME[ext] ?? 'application/octet-stream',
-    // HTML always fresh (it names the current modules); fonts can be cached.
-    'Cache-Control': ext === '.woff2' || ext === '.ttf' || ext === '.pptx' ? 'public, max-age=604800' : 'no-cache',
+    // Only production assets addressed by their build hash are immutable.
+    'Cache-Control': versioned && !options.dev && ext !== '.html'
+      ? 'public, max-age=31536000, immutable'
+      : ext === '.woff2' || ext === '.ttf' || ext === '.pptx' ? 'public, max-age=604800' : 'no-cache',
     'Content-Length': body.length,
   };
   // Маркер для iframe reporting — родитель на другом origin читает текст (CORS).

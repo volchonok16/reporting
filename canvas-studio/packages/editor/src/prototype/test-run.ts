@@ -6,7 +6,7 @@
 
 import { deserialize, tr, type NodeId } from '#core';
 import { CanvasTextMeasurer, setColorProfile } from '#render';
-import { userTests, type TestTask, type TestTaskResult } from '../cloud.ts';
+import { CloudError, userTests, type TestTask, type TestTaskResult } from '../cloud.ts';
 import { registerEmbeddedFonts } from '../fonts.ts';
 import { h } from '../ui/dom.ts';
 import { PrototypePlayer } from './player.ts';
@@ -25,14 +25,18 @@ function card(...children: (HTMLElement | string)[]): HTMLElement {
 }
 
 /** Shows a card until its button is pressed. */
-function ask(root: HTMLElement, title: string, text: string, action: string, note?: string): Promise<void> {
+function ask(root: HTMLElement, signal: AbortSignal, title: string, text: string, action: string, note?: string): Promise<void> {
   return new Promise((resolve) => {
     const go = h('button', { class: 'text-button primary utest-go', type: 'button' }, action);
     const el = card(h('h1', { class: 'utest-title' }, title), h('p', { class: 'utest-text' }, text), ...(note ? [h('p', { class: 'utest-note' }, note)] : []), go);
-    go.addEventListener('click', () => {
+    const finish = () => {
+      signal.removeEventListener('abort', finish);
       el.remove();
       resolve();
-    });
+    };
+    go.addEventListener('click', finish, { once: true });
+    signal.addEventListener('abort', finish, { once: true });
+    if (signal.aborted) return finish();
     root.append(el);
     requestAnimationFrame(() => go.focus());
   });
@@ -62,22 +66,49 @@ export async function runUserTest(root: HTMLElement, params: URLSearchParams): P
   window.addEventListener('pagehide', () => {
     if (running) void send(true);
   });
-  root.replaceChildren();
-  await ask(root, name, tr('Заданий: {0}. Выполняйте их в прототипе, как в настоящем приложении.', tasks.length), tr('Начать'), tr('Записываются только нажатия и время, без имени.'));
-  const usable = tasks.filter((t) => isScreen(doc, t.start));
-  for (const [i, task] of usable.entries()) {
-    await ask(root, tr('Задание {0} из {1}', i + 1, usable.length), task.text, tr('Начать'));
-    results.push(await runTask(root, doc, pageId, task, (r) => (running = r)));
-    running = null;
+  const access = new AbortController();
+  let checking = false;
+  const check = async () => {
+    if (checking || access.signal.aborted || document.visibilityState !== 'visible') return;
+    checking = true;
+    try {
+      await userTests.access(fileId, token);
+    } catch (error) {
+      if (!(error instanceof CloudError) || ![404, 410].includes(error.status)) return;
+      access.abort();
+      document.title = tr('Тест недоступен');
+      root.replaceChildren(card(h('h1', { class: 'utest-title' }, tr('Тест недоступен')), h('p', { class: 'utest-text' }, error.message)));
+    } finally {
+      checking = false;
+    }
+  };
+  const timer = setInterval(() => void check(), 5000);
+  const visible = () => void check();
+  document.addEventListener('visibilitychange', visible);
+  try {
+    root.replaceChildren();
+    await ask(root, access.signal, name, tr('Заданий: {0}. Выполняйте их в прототипе, как в настоящем приложении.', tasks.length), tr('Начать'), tr('Записываются только нажатия и время, без имени.'));
+    const usable = tasks.filter((t) => isScreen(doc, t.start));
+    for (const [i, task] of usable.entries()) {
+      if (access.signal.aborted) return;
+      await ask(root, access.signal, tr('Задание {0} из {1}', i + 1, usable.length), task.text, tr('Начать'));
+      if (access.signal.aborted) return;
+      results.push(await runTask(root, doc, pageId, task, (r) => (running = r), access.signal));
+      running = null;
+      if (access.signal.aborted) return;
+      await send().catch(() => undefined);
+    }
+    if (access.signal.aborted) return;
     await send().catch(() => undefined);
+    if (!access.signal.aborted) root.replaceChildren(card(h('h1', { class: 'utest-title' }, tr('Спасибо!')), h('p', { class: 'utest-text' }, tr('Ответы отправлены. Вкладку можно закрыть.'))));
+  } finally {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', visible);
   }
-  // The last answer once more, in case one on the way was lost.
-  await send().catch(() => undefined);
-  root.replaceChildren(card(h('h1', { class: 'utest-title' }, tr('Спасибо!')), h('p', { class: 'utest-text' }, tr('Ответы отправлены. Вкладку можно закрыть.'))));
 }
 
 /** One task: the prototype from its start until the goal is reached or the respondent gives up. */
-function runTask(root: HTMLElement, doc: ReturnType<typeof deserialize>, pageId: NodeId, task: TestTask, live: (r: TestTaskResult) => void): Promise<TestTaskResult> {
+function runTask(root: HTMLElement, doc: ReturnType<typeof deserialize>, pageId: NodeId, task: TestTask, live: (r: TestTaskResult) => void, signal: AbortSignal): Promise<TestTaskResult> {
   return new Promise((resolve) => {
     const began = performance.now();
     const result: TestTaskResult = { task: task.id, outcome: 'left', ms: 0, path: [task.start], taps: [] };
@@ -90,25 +121,33 @@ function runTask(root: HTMLElement, doc: ReturnType<typeof deserialize>, pageId:
     // The screen fits above the strip, so the task never covers a button at the bottom.
     const fit = () => (player.el.style.bottom = `${strip.offsetHeight + 16}px`);
     fit();
-    new ResizeObserver(fit).observe(strip);
+    const size = new ResizeObserver(fit);
+    size.observe(strip);
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      signal.removeEventListener('abort', stop);
+      size.disconnect();
+      player.dispose();
+      strip.remove();
+      resolve(result);
+    };
+    signal.addEventListener('abort', stop, { once: true });
     let finished = false;
     const finish = (outcome: 'done' | 'gaveup') => {
-      if (finished) return;
+      if (finished || stopped) return;
       finished = true;
       result.outcome = outcome;
       result.ms = Math.round(performance.now() - began);
       // A moment on the goal screen, so the respondent sees where they arrived.
       setTimeout(
-        () => {
-          player.dispose();
-          strip.remove();
-          resolve(result);
-        },
+        stop,
         outcome === 'done' ? 500 : 0,
       );
     };
     player.onTap = (tap) => {
-      if (finished) return;
+      if (finished || stopped) return;
       const t = Math.round(performance.now() - began);
       const last = result.taps.at(-1);
       if (last && t - last.t < SAME_TAP_MS && Math.abs(last.x - tap.x) < 4 && Math.abs(last.y - tap.y) < 4) return;
@@ -116,7 +155,7 @@ function runTask(root: HTMLElement, doc: ReturnType<typeof deserialize>, pageId:
       result.ms = t;
     };
     player.onChange = () => {
-      if (finished) return;
+      if (finished || stopped) return;
       const open = player.openScreens;
       const top = open.at(-1)!;
       if (result.path.at(-1) !== top) result.path.push(top);

@@ -88,13 +88,18 @@ interface Tile {
   used: number;
 }
 
+interface TileArea extends Rect {
+  right: number;
+  bottom: number;
+}
+
 const VERT = `#version 300 es
 in vec2 corner;
 uniform vec4 dest;
 uniform vec4 src;
 out vec2 uv;
 void main() {
-  vec2 p = dest.xy + corner * dest.zw;
+  vec2 p = mix(dest.xy, dest.zw, equal(corner, vec2(1.0)));
   gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
   uv = src.xy + corner * src.zw;
 }`;
@@ -163,6 +168,7 @@ export class TileLayer {
       this.base = null;
       this.baseKnown = false;
       this.lift = null;
+      this.onNeedFrame();
     });
     const shader = (type: number, src: string) => {
       const sh = gl.createShader(type)!;
@@ -323,9 +329,41 @@ export class TileLayer {
   }
 
   /** World area of a tile: device pixels [i·TILE − px, (i+1)·TILE − px) at the family's scale. */
-  private tileRect(f: Family, i: number, j: number): Rect {
+  private tileRect(f: Family, i: number, j: number): TileArea {
     const size = TILE / f.scale;
-    return { x: (i * TILE - f.px) / f.scale, y: (j * TILE - f.py) / f.scale, width: size, height: size };
+    return {
+      x: (i * TILE - f.px) / f.scale, y: (j * TILE - f.py) / f.scale,
+      right: ((i + 1) * TILE - f.px) / f.scale, bottom: ((j + 1) * TILE - f.py) / f.scale,
+      width: size, height: size,
+    };
+  }
+
+  private visibleTileRange(f: Family, view: Rect): { i0: number; j0: number; i1: number; j1: number } {
+    return {
+      i0: Math.floor((view.x * f.scale + f.px) / TILE),
+      j0: Math.floor((view.y * f.scale + f.py) / TILE),
+      i1: Math.floor(((view.x + view.width) * f.scale + f.px) / TILE),
+      j1: Math.floor(((view.y + view.height) * f.scale + f.py) / TILE),
+    };
+  }
+
+  /** Refresh visible textures while the completed drag is still shown by Canvas 2D. */
+  prepareVisible(scene: SceneGraph, viewport: Viewport, width: number, height: number, dpr: number): boolean {
+    const started = performance.now();
+    const family = this.family(viewport.zoom * dpr, 0, 0);
+    const { i0, j0, i1, j1 } = this.visibleTileRange(family, viewport.visibleRect(width, height));
+    let refreshed = false;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const tile = this.tiles.get(`${family.key}|${i}:${j}`);
+        if (tile && !tile.edited && !tile.stale) continue;
+        if (refreshed && performance.now() - started >= BUDGET_MS) return false;
+        if (tile?.edited) this.redraw(scene, family, i, j, tile);
+        else this.draw(scene, family, i, j);
+        refreshed = true;
+      }
+    }
+    return true;
   }
 
   /** Draws one tile with the Canvas 2D renderer and keeps it as a texture. */
@@ -425,7 +463,7 @@ export class TileLayer {
    * Composes the page for the view. Returns false when some tiles are still
    * to be drawn: the caller asks for another frame.
    */
-  render(scene: SceneGraph, viewport: Viewport, cssWidth: number, cssHeight: number, dpr: number, background: Color, liftOffset: { dx: number; dy: number; scale?: number } | null = null): boolean {
+  render(scene: SceneGraph, viewport: Viewport, cssWidth: number, cssHeight: number, dpr: number, background: Color, liftOffset: { dx: number; dy: number; scale?: number } | null = null, prepared = false): boolean {
     const started = performance.now();
     this.frame++;
     this.stats = { drawn: 0, missing: 0, rendered: 0, ms: 0 };
@@ -449,19 +487,18 @@ export class TileLayer {
         this.onNeedFrame();
       }, REST_MS);
     }
+    if (prepared) this.zoomChanged = -Infinity;
     const resting = started - this.zoomChanged >= REST_MS;
     const level = Math.ceil(Math.log2(deviceZoom) * STEPS - 1e-6);
     const f = this.family(resting ? deviceZoom : 2 ** (level / STEPS), 0, 0);
 
     const toDevice = (x: number, y: number) => ({ x: (x * viewport.zoom + viewport.offsetX) * dpr, y: (y * viewport.zoom + viewport.offsetY) * dpr });
     // Edges on whole device pixels: no blur from a fractional pan, and neighbours share their edges exactly.
-    const quad = (tile: Tile, dest: Rect, src: Rect) => {
+    const quad = (tile: Tile, dest: TileArea, src: Rect) => {
       const a = toDevice(dest.x, dest.y);
-      const b = toDevice(dest.x + dest.width, dest.y + dest.height);
-      const x = Math.round(a.x);
-      const y = Math.round(a.y);
+      const b = toDevice(dest.right, dest.bottom);
       gl.bindTexture(gl.TEXTURE_2D, tile.tex);
-      gl.uniform4f(this.uDest, x / W, y / H, (Math.round(b.x) - x) / W, (Math.round(b.y) - y) / H);
+      gl.uniform4f(this.uDest, Math.round(a.x) / W, Math.round(a.y) / H, Math.round(b.x) / W, Math.round(b.y) / H);
       gl.uniform4f(this.uSrc, src.x, src.y, src.width, src.height);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       tile.used = this.frame;
@@ -470,11 +507,7 @@ export class TileLayer {
     const whole = { x: 0, y: 0, width: 1, height: 1 };
 
     // Tiles of the family that cover the view.
-    const view = viewport.visibleRect(cssWidth, cssHeight);
-    const i0 = Math.floor((view.x * f.scale + f.px) / TILE);
-    const j0 = Math.floor((view.y * f.scale + f.py) / TILE);
-    const i1 = Math.floor(((view.x + view.width) * f.scale + f.px) / TILE);
-    const j1 = Math.floor(((view.y + view.height) * f.scale + f.py) / TILE);
+    const { i0, j0, i1, j1 } = this.visibleTileRange(f, viewport.visibleRect(cssWidth, cssHeight));
     const center = { x: (i0 + i1) / 2, y: (j0 + j1) / 2 };
     const wanted: { i: number; j: number; d: number }[] = [];
     // Squares nothing can stand in for (a file just opened, a page just switched to): all in this
@@ -528,7 +561,7 @@ export class TileLayer {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.bindTexture(gl.TEXTURE_2D, l.tex);
-      gl.uniform4f(this.uDest, x / W, y / H, Math.round(l.width * k) / W, Math.round(l.height * k) / H);
+      gl.uniform4f(this.uDest, x / W, y / H, (x + Math.round(l.width * k)) / W, (y + Math.round(l.height * k)) / H);
       gl.uniform4f(this.uSrc, 0, 0, 1, 1);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disable(gl.BLEND);
@@ -580,21 +613,21 @@ export class TileLayer {
    * families (any scale — a piece is cut by world coordinates), the closest
    * scale that covers the whole square first.
    */
-  private standIn(target: Family, area: Rect, quad: (t: Tile, dest: Rect, src: Rect) => void): boolean {
+  private standIn(target: Family, area: TileArea, quad: (t: Tile, dest: TileArea, src: Rect) => void): boolean {
     const families = [...this.families.values()].filter((x) => x !== target).sort((x, y) => Math.abs(Math.log2(x.scale / target.scale)) - Math.abs(Math.log2(y.scale / target.scale)));
     // The base last of all: blurred, perhaps a little old, but never a hole.
     const baseFamily = this.base?.family;
     const tried = families.slice(0, 12).filter((x) => x !== baseFamily);
     if (baseFamily && baseFamily !== target) tried.push(baseFamily);
-    let partial: { tile: Tile; dest: Rect; src: Rect }[] = [];
+    let partial: { tile: Tile; dest: TileArea; src: Rect }[] = [];
     for (const fam of tried) {
       const size = TILE / fam.scale;
       const i0 = Math.floor((area.x * fam.scale + fam.px) / TILE);
       const j0 = Math.floor((area.y * fam.scale + fam.py) / TILE);
-      const i1 = Math.floor(((area.x + area.width) * fam.scale + fam.px - 1e-6) / TILE);
-      const j1 = Math.floor(((area.y + area.height) * fam.scale + fam.py - 1e-6) / TILE);
+      const i1 = Math.floor((area.right * fam.scale + fam.px - 1e-6) / TILE);
+      const j1 = Math.floor((area.bottom * fam.scale + fam.py - 1e-6) / TILE);
       if ((i1 - i0 + 1) * (j1 - j0 + 1) > 64) continue;
-      const pieces: { tile: Tile; dest: Rect; src: Rect }[] = [];
+      const pieces: typeof partial = [];
       let covered = true;
       for (let j = j0; j <= j1; j++) {
         for (let i = i0; i <= i1; i++) {
@@ -607,10 +640,10 @@ export class TileLayer {
           const r = this.tileRect(fam, i, j);
           const x0 = Math.max(area.x, r.x);
           const y0 = Math.max(area.y, r.y);
-          const x1 = Math.min(area.x + area.width, r.x + size);
-          const y1 = Math.min(area.y + area.height, r.y + size);
+          const x1 = Math.min(area.right, r.right);
+          const y1 = Math.min(area.bottom, r.bottom);
           if (x1 <= x0 || y1 <= y0) continue;
-          pieces.push({ tile: t, dest: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, src: { x: (x0 - r.x) / size, y: (y0 - r.y) / size, width: (x1 - x0) / size, height: (y1 - y0) / size } });
+          pieces.push({ tile: t, dest: { x: x0, y: y0, right: x1, bottom: y1, width: x1 - x0, height: y1 - y0 }, src: { x: (x0 - r.x) / size, y: (y0 - r.y) / size, width: (x1 - x0) / size, height: (y1 - y0) / size } });
         }
       }
       if (covered && pieces.length) {

@@ -4,8 +4,9 @@
 
 import type { Editor } from '../editor.ts';
 
-/** A phone: a narrow screen, or a touch screen held sideways. */
-export const PHONE_QUERY = '(max-width: 760px), (pointer: coarse) and (max-height: 500px)';
+/** A phone-sized touch viewport, including when held sideways. */
+export const PHONE_QUERY = '(pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px)';
+export const PHONE_VIEWPORT_INSET = 76;
 
 export function isPhone(): boolean {
   return typeof matchMedia === 'function' && matchMedia(PHONE_QUERY).matches;
@@ -27,12 +28,12 @@ type GestureEvent = UIEvent & { scale: number; clientX: number; clientY: number 
  * trackpad pinch in Safari (a Mac, an iPad with a keyboard) sends gesture
  * events and no ctrl+wheel: it zooms the canvas, unless fingers already do.
  */
-function stopSafariZoom(el: HTMLElement, editor: Editor, fingers: () => number): () => void {
+export function attachSafariPinch(
+  el: HTMLElement,
+  fingers: () => number,
+  zoomBy: (factor: number, at: { x: number; y: number }) => void,
+): () => void {
   let scale = 1;
-  const local = (e: GestureEvent) => {
-    const r = el.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
-  };
   const start = (e: Event) => {
     e.preventDefault();
     scale = (e as GestureEvent).scale || 1;
@@ -41,11 +42,7 @@ function stopSafariZoom(el: HTMLElement, editor: Editor, fingers: () => number):
     e.preventDefault();
     const g = e as GestureEvent;
     if (!g.scale) return;
-    if (fingers() === 0) {
-      const vp = editor.viewport;
-      vp.zoomAt(local(g), vp.zoom * (g.scale / scale));
-      editor.requestViewport();
-    }
+    if (fingers() === 0) zoomBy(g.scale / scale, { x: g.clientX, y: g.clientY });
     scale = g.scale;
   };
   const end = (e: Event) => e.preventDefault();
@@ -64,6 +61,15 @@ function stopSafariZoom(el: HTMLElement, editor: Editor, fingers: () => number):
     el.removeEventListener('touchstart', touch);
     el.removeEventListener('touchmove', touch);
   };
+}
+
+function stopSafariZoom(el: HTMLElement, editor: Editor, fingers: () => number): () => void {
+  return attachSafariPinch(el, fingers, (factor, at) => {
+    const r = el.getBoundingClientRect();
+    const vp = editor.viewport;
+    vp.zoomAt({ x: at.x - r.left, y: at.y - r.top }, vp.zoom * factor);
+    editor.requestViewport();
+  });
 }
 
 /**
@@ -153,8 +159,11 @@ export function attachTouchPinch(el: HTMLElement, editor: Editor, cancel: () => 
     if (!pinching) {
       pinching = true;
       cancel();
+      // The first finger may have landed on the empty canvas's add-frame button.
+      for (const id of points.keys()) el.setPointerCapture?.(id);
+    } else {
+      el.setPointerCapture?.(e.pointerId);
     }
-    el.setPointerCapture?.(e.pointerId);
     last = gesture();
   };
   const move = (e: PointerEvent) => {

@@ -5,11 +5,12 @@
 
 import { plural, solid, tr, type BoardRole, type Color, type NodeId, type Paint } from '#core';
 import { boardTextOf, roleOf, STICKY_SIZE, worldBox } from '#components';
-import type { Point } from '#geometry';
+import { invert, multiply, transformRect, type Point } from '#geometry';
 import { inkFor } from './board.ts';
 import type { Editor } from './editor.ts';
-import { linkOfCard } from './link-card.ts';
-import { openLink } from './text-links.ts';
+import { h } from './ui/dom.ts';
+import { openDialog } from './ui/dialog.ts';
+import { linkOfCard, openBoardLink } from './link-card.ts';
 import type { Command } from './commands.ts';
 import type { MenuItem } from './ui/context-menu.ts';
 
@@ -332,6 +333,93 @@ export function setStickySize(editor: Editor, size: (typeof STICKY_SIZES)[number
 
 // ---------- the menu ----------
 
+/** The board outline in reading order, with nested sections under their parents. */
+export function boardSections(editor: Editor): { id: NodeId; depth: number; name: string }[] {
+  const d = editor.doc;
+  const result: { id: NodeId; depth: number; name: string }[] = [];
+  function visit(parent: NodeId, depth: number): void {
+    const sections = d.children(parent).filter((id) => d.type(id) === 'SECTION' && d.get(id, 'visible'));
+    sections.sort((a, b) => {
+      const dy = d.get(a, 'y') - d.get(b, 'y');
+      return Math.abs(dy) > 40 ? dy : d.get(a, 'x') - d.get(b, 'x');
+    });
+    for (const id of sections) {
+      result.push({ id, depth, name: d.get(id, 'name').trim() || tr('Раздел без названия') });
+      visit(id, depth + 1);
+    }
+  }
+  visit(editor.pageId, 0);
+  return result;
+}
+
+function stickyRows(editor: Editor): { text: string; section: string }[] {
+  const d = editor.doc;
+  return selectedStickies(editor).map((id) => {
+    const child = boardTextOf(d, id);
+    let ancestor = d.parent(id);
+    while (ancestor && d.type(ancestor) !== 'SECTION') ancestor = d.parent(ancestor);
+    return { text: child ? d.get(child, 'characters') : '', section: ancestor ? d.get(ancestor, 'name') : '' };
+  });
+}
+
+export async function copyStickyText(editor: Editor, table: boolean): Promise<void> {
+  const rows = stickyRows(editor);
+  if (!rows.length) return;
+  const cell = (value: string) => /[\t\r\n"]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  const text = table
+    ? [[tr('Стикер'), tr('Раздел')], ...rows.map((row) => [row.text, row.section])].map((row) => row.map(cell).join('\t')).join('\n')
+    : rows.map((row) => `• ${row.text.replace(/\r?\n/g, '\n  ')}`).join('\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    editor.toast(tr('Стикеры скопированы'));
+  } catch {
+    editor.toast(tr('Не удалось скопировать стикеры'));
+  }
+}
+
+export async function moveStickiesToSection(editor: Editor): Promise<void> {
+  const d = editor.doc;
+  const page = editor.pageId;
+  const ids = selectedStickies(editor);
+  if (!ids.length || d.readOnly) return;
+  const choices = boardSections(editor).filter(({ id }) => !lockedHolder(editor, id) && ids.some((sticky) => d.parent(sticky) !== id));
+  if (!choices.length) {
+    editor.toast(tr('Нет доступных разделов для переноса.'));
+    return;
+  }
+  const select = h('select', { class: 'dialog-input', 'aria-label': tr('Раздел назначения') },
+    ...choices.map(({ id, depth, name }) => h('option', { value: id }, `${'  '.repeat(depth)}${name}`)),
+  );
+  if (!(await openDialog({ title: tr('Переместить в раздел'), body: [select], confirm: tr('Переместить'), cancel: tr('Отмена'), focus: () => select }))) return;
+  const section = select.value;
+  if (editor.doc !== d || editor.pageId !== page || d.readOnly || !d.store.isAlive(section) || lockedHolder(editor, section)) return;
+  const moved = ids.filter((id) => d.store.isAlive(id) && !lockedHolder(editor, id) && d.parent(id) !== section);
+  if (!moved.length) return;
+  const toSection = invert(editor.scene.world(section));
+  if (!toSection) return;
+  const inSection = (id: NodeId) => transformRect(multiply(toSection, editor.scene.world(id)), {
+    x: 0, y: 0, width: d.get(id, 'width'), height: d.get(id, 'height'),
+  });
+  const bottom = d.children(section).reduce((max, id) => {
+    const box = inSection(id);
+    return Math.max(max, box.y + box.height + 24);
+  }, SECTION_PAD_TOP);
+  const boxes = moved.map(inSection);
+  const dx = SECTION_PAD - Math.min(...boxes.map((box) => box.x));
+  const dy = bottom - Math.min(...boxes.map((box) => box.y));
+  editor.commit(tr('Переместить стикеры в раздел'), (tx) => {
+    for (const id of moved) {
+      if (!editor.reparentKeepingPosition(tx, id, section)) continue;
+      tx.update(id, { x: d.get(id, 'x') + dx, y: d.get(id, 'y') + dy });
+    }
+    tx.update(section, {
+      width: Math.max(d.get(section, 'width'), ...boxes.map((b) => b.x + b.width + dx + SECTION_PAD)),
+      height: Math.max(d.get(section, 'height'), ...boxes.map((b) => b.y + b.height + dy + SECTION_PAD)),
+    });
+  });
+  editor.zoomToSelection();
+}
+
 /**
  * The board's menu for the selection: «⋯» over it and the right click show the
  * same. Only what does something now is listed (no dead items).
@@ -358,7 +446,7 @@ export function boardMenuItems(editor: Editor, commands: Map<string, Command>, e
   const groups = sel.some((id) => d.type(id) === 'GROUP');
   const link = sel.length === 1 ? linkOfCard(editor, sel[0]!) : null;
   const items: MenuItem[] = [
-    ...(link ? [{ kind: 'action', label: tr('Открыть ссылку'), run: () => openLink(link) } as MenuItem, { kind: 'action', label: tr('Копировать адрес ссылки'), run: () => void navigator.clipboard?.writeText(link) } as MenuItem, sep] : []),
+    ...(link ? [{ kind: 'action', label: tr('Открыть ссылку'), run: () => openBoardLink(link) } as MenuItem, { kind: 'action', label: tr('Копировать адрес ссылки'), run: () => void navigator.clipboard?.writeText(link) } as MenuItem, sep] : []),
     cmd('edit.copy'),
     cmd('edit.cut'),
     ...(extra.pasteHere ? [extra.pasteHere] : []),
@@ -382,9 +470,12 @@ export function boardMenuItems(editor: Editor, commands: Map<string, Command>, e
   if (hasBoardLook()) items.push(cmd('props.paste', tr('Вставить оформление')));
   if (selectedStickies(editor).length === sel.length) {
     const now = stickySizeOf(editor);
+    items.push({ kind: 'submenu', label: tr('Копировать стикеры как'), items: [cmd('board.copyNotes'), cmd('board.copyTable')] });
+    if (!d.readOnly && boardSections(editor).length) items.push(cmd('board.moveStickies'));
     items.push({ kind: 'submenu', label: tr('Размер стикера'), items: STICKY_SIZES.map((x) => ({ kind: 'action', label: x.id === now ? `✓ ${x.label}` : x.label, disabled: x.id === now, run: () => setStickySize(editor, x.id) }) as MenuItem) });
   }
   if (sections.length > 0) {
+    if (!d.readOnly && sel.length === 1) items.push(cmd('board.extractSection'));
     items.push(sep, cmd('board.fitSection'), cmd('board.toggleSectionContents', sections.every((s) => contentsHidden(editor, s)) ? tr('Показать содержимое раздела') : tr('Скрыть содержимое раздела')));
   }
   items.push(sep, lockItem, ...(extra.copyLink ? [extra.copyLink] : []), cmd('view.fitSelection', tr('Показать крупно')));

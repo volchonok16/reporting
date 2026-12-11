@@ -31,6 +31,56 @@ function appendMindmapNodeRect(svgNS, parent, opts) {
     return rect;
 }
 
+function tagTreeEdge(element, from, to) {
+    element.setAttribute('data-tree-from', String(from.sourceLine));
+    element.setAttribute('data-tree-to', (Array.isArray(to) ? to : [to]).map(node => node.sourceLine).join(' '));
+}
+
+// A second-parent edge follows the positioned boxes without changing tree layout.
+function drawExtraTreeLinks(root, group, centered) {
+    const center = (node) => ({
+        x: centered ? node.x : node.x + node.width / 2,
+        y: centered ? diagramNodeCenteredBoxTop(node) + node.height / 2 : node.y + node.height / 2
+    });
+    const edge = (node, from, dx, dy) => {
+        const k = Math.min(node.width / 2 / Math.abs(dx), node.height / 2 / Math.abs(dy));
+        return { x: from.x + k * dx, y: from.y + k * dy };
+    };
+    for (const { from, to, originalFrom = from, originalTo = to } of root.extraLinks || []) {
+        const a = center(from);
+        const b = center(to);
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const length = Math.hypot(dx, dy);
+        if (!length) continue;
+        const start = edge(from, a, dx, dy);
+        const end = edge(to, b, -dx, -dy);
+        if ((end.x - start.x) * dx + (end.y - start.y) * dy <= 0) continue;
+        const path = document.createElementNS(group.namespaceURI, 'path');
+        path.setAttribute('d', `M ${start.x} ${start.y} L ${end.x} ${end.y}`);
+        path.setAttribute('data-tree-extra-link', `${originalFrom.referenceId} -> ${originalTo.referenceId}`);
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', from.color);
+        path.setAttribute('stroke-width', '2');
+        path.setAttribute('stroke-dasharray', '6 4');
+        path.setAttribute('pointer-events', 'none');
+        tagTreeEdge(path, from, to);
+        group.appendChild(path);
+        const ux = dx / length;
+        const uy = dy / length;
+        const tip = document.createElementNS(group.namespaceURI, 'path');
+        const baseX = end.x - 8 * ux;
+        const baseY = end.y - 8 * uy;
+        tip.setAttribute('d', `M ${baseX - 4 * uy} ${baseY + 4 * ux} L ${end.x} ${end.y} L ${baseX + 4 * uy} ${baseY - 4 * ux}`);
+        tip.setAttribute('fill', 'none');
+        tip.setAttribute('stroke', from.color);
+        tip.setAttribute('stroke-width', '2');
+        tip.setAttribute('pointer-events', 'none');
+        tagTreeEdge(tip, from, to);
+        group.appendChild(tip);
+    }
+}
+
 // Генерация SVG для радиальной диаграммы
 function generateRadialSVG(root, options) {
     options = options && typeof options === 'object' ? options : {};
@@ -105,11 +155,13 @@ function generateRadialSVG(root, options) {
                 const stroke = typeof softMixStroke === 'function' ? softMixStroke(child.color) : child.color;
                 line.setAttribute("stroke", stroke);
             }
+            tagTreeEdge(line, node, child);
             linesGroup.appendChild(line);
             drawLines(child);
         }
     }
     drawLines(root);
+    drawExtraTreeLinks(root, linesGroup, true);
 
     function drawNodes(node){
         const left = node.x - node.width / 2;
@@ -124,6 +176,8 @@ function generateRadialSVG(root, options) {
         const g = document.createElementNS(svgNS, 'g');
         g.setAttribute('class', 'mm-node');
         g.setAttribute('data-node-id', String(nodeId));
+        g.setAttribute('data-tree-node', String(node.sourceLine));
+        if (node.collapsed) g.setAttribute('data-tree-collapsed', 'true');
         nodesGroup.appendChild(g);
 
         const rect = appendMindmapNodeRect(svgNS, g, {
@@ -222,7 +276,7 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
             : (n.y + (n.layoutHeight || n.height));
     }
 
-    function addEdgeLine(x1, y1, x2, y2, color, strokeW) {
+    function addEdgeLine(x1, y1, x2, y2, color, strokeW, from, to) {
         const soft = typeof isSoftDiagramStyle === 'function' && isSoftDiagramStyle();
         const el = document.createElementNS(svgNS, "line");
         el.setAttribute("x1", x1); el.setAttribute("y1", y1);
@@ -232,6 +286,7 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
         el.setAttribute("stroke-linecap", "round");
         el.setAttribute("opacity", soft ? "0.42" : "0.88");
         el.setAttribute("pointer-events", "none");
+        tagTreeEdge(el, from, to);
         linesGroup.appendChild(el);
     }
 
@@ -260,30 +315,30 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
                 const busX = Math.min(parentCx, ...kids.map((c) => c.x)) - 18;
                 const firstMid = kids[0].y + kids[0].height / 2;
                 const lastMid = kids[kids.length - 1].y + kids[kids.length - 1].height / 2;
-                addEdgeLine(parentCx, y1, busX, y1 + 8, busColor, strokeW);
-                addEdgeLine(busX, y1 + 8, busX, lastMid, busColor, strokeW);
+                addEdgeLine(parentCx, y1, busX, y1 + 8, busColor, strokeW, node, kids);
+                addEdgeLine(busX, y1 + 8, busX, lastMid, busColor, strokeW, node, kids);
                 for (const child of kids) {
                     const cy = child.y + child.height / 2;
-                    addEdgeLine(busX, cy, child.x, cy, child.color || busColor, strokeW);
+                    addEdgeLine(busX, cy, child.x, cy, child.color || busColor, strokeW, node, child);
                     drawLines(child);
                 }
                 // если первый ребёнок выше стыка — дотянуть шину вверх
                 if (firstMid < y1 + 8) {
-                    addEdgeLine(busX, firstMid, busX, y1 + 8, busColor, strokeW);
+                    addEdgeLine(busX, firstMid, busX, y1 + 8, busColor, strokeW, node, kids);
                 }
             } else {
                 // Фазы под корнем — горизонтальная шина
                 const childXs = kids.map((c) => c.x + c.width / 2);
                 const busY = (y1 + Math.min(...kids.map((c) => c.y))) / 2;
-                addEdgeLine(parentCx, y1, parentCx, busY, busColor, strokeW);
+                addEdgeLine(parentCx, y1, parentCx, busY, busColor, strokeW, node, kids);
                 if (kids.length > 1) {
-                    addEdgeLine(Math.min(...childXs), busY, Math.max(...childXs), busY, busColor, strokeW);
+                    addEdgeLine(Math.min(...childXs), busY, Math.max(...childXs), busY, busColor, strokeW, node, kids);
                 } else if (Math.abs(childXs[0] - parentCx) > 0.5) {
-                    addEdgeLine(parentCx, busY, childXs[0], busY, busColor, strokeW);
+                    addEdgeLine(parentCx, busY, childXs[0], busY, busColor, strokeW, node, kids);
                 }
                 for (const child of kids) {
                     const x2 = child.x + child.width / 2;
-                    addEdgeLine(x2, busY, x2, child.y, child.color || busColor, strokeW);
+                    addEdgeLine(x2, busY, x2, child.y, child.color || busColor, strokeW, node, child);
                     drawLines(child);
                 }
             }
@@ -293,21 +348,22 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
             const childYs = kids.map((c) => c.y + c.height / 2);
             const busX = (x1 + Math.min(...kids.map((c) => c.x))) / 2;
 
-            addEdgeLine(x1, y1, busX, y1, busColor, strokeW);
+            addEdgeLine(x1, y1, busX, y1, busColor, strokeW, node, kids);
             if (kids.length > 1) {
-                addEdgeLine(busX, Math.min(...childYs), busX, Math.max(...childYs), busColor, strokeW);
+                addEdgeLine(busX, Math.min(...childYs), busX, Math.max(...childYs), busColor, strokeW, node, kids);
             } else if (Math.abs(childYs[0] - y1) > 0.5) {
-                addEdgeLine(busX, y1, busX, childYs[0], busColor, strokeW);
+                addEdgeLine(busX, y1, busX, childYs[0], busColor, strokeW, node, kids);
             }
 
             for (const child of kids) {
                 const y2 = child.y + child.height / 2;
-                addEdgeLine(busX, y2, child.x, y2, child.color || busColor, strokeW);
+                addEdgeLine(busX, y2, child.x, y2, child.color || busColor, strokeW, node, child);
                 drawLines(child);
             }
         }
     }
     drawLines(root);
+    drawExtraTreeLinks(root, linesGroup, false);
 
     function drawNodes(node) {
         const done = !!node.done;
@@ -317,6 +373,8 @@ function generateHorizontalSVG(root, direction = 'lr', options) {
         const g = document.createElementNS(svgNS, 'g');
         g.setAttribute('class', 'mm-node');
         g.setAttribute('data-node-id', String(nodeId));
+        g.setAttribute('data-tree-node', String(node.sourceLine));
+        if (node.collapsed) g.setAttribute('data-tree-collapsed', 'true');
         nodesGroup.appendChild(g);
 
         const rect = appendMindmapNodeRect(svgNS, g, {

@@ -31,7 +31,7 @@ export const MAC_RU: Swap[] = [
   ['Пропала связь во время работы', null, 'offline'],
   ['Без связи главный экран показывает файлы', null, 'offline'],
   ['Новый файл на сервере без связи не создать', null, 'offline'],
-  ['Окно «Настройки» открывается внизу боковой панели', 'Окно «Настройки» открывается внизу боковой панели главного экрана и в главном меню ☰ редактора. В приложении настройки запоминаются на этом Mac.', 'offline'],
+  ['В редакторе нажмите на аватар в правом верхнем углу', 'В редакторе нажмите на аватар в правом верхнем углу и выберите «Настройки». Это же окно доступно через главное меню ☰ и боковую панель главного экрана. Настройки запоминаются на этом Mac.', 'offline'],
   ['«Мои наборы»: вставьте список', '«Мои наборы»: вставьте список (по значению в строке) или таблицу из Excel, Google Таблиц, CSV, и получится набор на каждый столбец. Списки и картинки хранятся на этом Mac.', 'offline'],
 ];
 
@@ -51,7 +51,7 @@ export const MAC_EN: Swap[] = [
   ['Connection lost while working', null, 'offline'],
   ['Without a connection the home screen shows', null, 'offline'],
   ['A new server file cannot be created without a connection', null, 'offline'],
-  ['The Settings window is in the home screen sidebar', 'The Settings window is in the home screen sidebar and in the editor’s main menu ☰. In the app, settings are kept on this Mac.', 'offline'],
+  ['In the editor, click your avatar in the upper-right corner', 'In the editor, click your avatar in the upper-right corner and choose “Settings”. You can also open Settings from the main menu ☰ or the home screen sidebar. Settings are kept on this Mac.', 'offline'],
   ['“My sets”: paste a list', '“My sets”: paste a list (a value per line) or a table from Excel, Google Sheets or CSV — a set per column. Lists and pictures are kept on this Mac.', 'offline'],
 ];
 

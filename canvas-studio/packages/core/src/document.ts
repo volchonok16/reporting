@@ -130,9 +130,9 @@ export class Document {
     return mode === 'HORIZONTAL' || mode === 'VERTICAL' ? [...children].reverse() : children;
   }
 
-  /** Pages people work on: without the hidden page of library components. */
+  /** Pages visible in the editor. */
   pages(): readonly NodeId[] {
-    return this.store.children(this.rootId).filter((id) => this.store.type(id) === 'PAGE' && this.store.get(id, 'libraryPage') !== true);
+    return this.store.children(this.rootId).filter((id) => this.store.type(id) === 'PAGE' && this.store.get(id, 'libraryPage') !== true && this.store.get(id, 'slideLayoutPage') !== true);
   }
 
   /** The hidden page with components taken from libraries, if the file has one. */

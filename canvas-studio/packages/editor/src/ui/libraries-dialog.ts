@@ -8,7 +8,7 @@ import { locale, tr, type LibraryLink } from '#core';
 import { renderThumbnail, type Canvas2DRenderer } from '#render';
 import { CloudError, libraries, type LibraryInfo } from '../cloud.ts';
 import type { Editor } from '../editor.ts';
-import { buildLibrary, planLibrarySwap, swapLibrary, type LibraryPayload, type LibrarySwapPlan } from '../library.ts';
+import { buildLibrary, figmaLibrarySnapshots, linkFigmaLibrary, ownUnits, planFigmaLibraryLink, planLibrarySwap, swapLibrary, type LibraryPayload, type LibrarySwapPlan } from '../library.ts';
 import { clear, h, icon, skeletonRows } from './dom.ts';
 
 export interface LibrariesHost {
@@ -40,7 +40,7 @@ export class LibrariesDialog {
   private list: LibraryInfo[] | null = null;
   private busy = false;
   /** «Заменить…» open for a linked library: the one chosen instead, and what the swap would do. */
-  private swap: { from: LibraryLink; to: string; payload?: LibraryPayload; plan?: LibrarySwapPlan; loading?: boolean } | null = null;
+  private swap: { from: LibraryLink | null; to: string; payload?: LibraryPayload; plan?: LibrarySwapPlan; loading?: boolean } | null = null;
 
   constructor(host: LibrariesHost) {
     this.host = host;
@@ -115,7 +115,7 @@ export class LibrariesDialog {
 
     // This file.
     const own = h('section', { class: 'libraries-section' }, h('h3', {}, tr('Этот файл')));
-    const count = buildLibrary(d).components.length;
+    const count = ownUnits(d).length;
     if (mine) own.append(h('p', { class: 'libraries-status' }, tr('Опубликован как библиотека {0}. Компонентов: {1}.', date(mine.publishedAt), mine.components)));
     else own.append(h('p', { class: 'libraries-status' }, count > 0 ? tr('Компонентов в файле: {0}. Опубликуйте их, и их можно будет ставить в других файлах.', count) : tr('В файле нет компонентов, публиковать нечего.')));
     const publish = h(
@@ -164,6 +164,14 @@ export class LibrariesDialog {
       off.addEventListener('click', () => this.setLinked(linked.filter((l) => l.fileId !== link.fileId), tr('Отключить библиотеку')));
       others.append(h('div', { class: 'library-row muted' }, icon('component', 16), h('div', { class: 'library-text' }, h('span', { class: 'library-name' }, link.name), h('span', { class: 'library-meta' }, tr('недоступна: снята с публикации или у вас нет доступа'))), this.swapButton(link), off));
     }
+    if (available.length && !d.readOnly && figmaLibrarySnapshots(d).length) {
+      const match = h('button', { class: 'text-button', type: 'button', disabled: this.busy }, tr('Связать компоненты из Figma…'));
+      match.addEventListener('click', () => {
+        this.swap = { from: null, to: '' };
+        this.render();
+      });
+      others.append(match);
+    }
     if (linked.length) others.append(h('p', { class: 'libraries-note' }, tr('Компоненты, которые уже стоят в файле, после отключения остаются на месте.')));
     this.body.append(others);
     if (this.swap) this.body.prepend(this.swapSection(available));
@@ -184,8 +192,8 @@ export class LibrariesDialog {
   private swapSection(available: LibraryInfo[]): HTMLElement {
     const sw = this.swap!;
     const editor = this.host.editor;
-    const section = h('section', { class: 'libraries-section library-swap' }, h('h3', {}, tr('Заменить библиотеку «{0}» на', sw.from.name)));
-    const choices = available.filter((l) => l.fileId !== sw.from.fileId);
+    const section = h('section', { class: 'libraries-section library-swap' }, h('h3', {}, sw.from ? tr('Заменить библиотеку «{0}» на', sw.from.name) : tr('Связать компоненты из Figma…')));
+    const choices = available.filter((l) => l.fileId !== sw.from?.fileId);
     if (choices.length === 0) {
       section.append(h('p', { class: 'libraries-empty' }, tr('Других библиотек для замены нет.')));
     } else {
@@ -201,16 +209,28 @@ export class LibrariesDialog {
     if (plan) {
       section.append(
         h('p', { class: 'libraries-status' }, tr('Копий перейдёт на новую библиотеку: {0}', plan.instances)),
-        h('p', { class: 'libraries-note' }, tr('Совпало по именам: компонентов {0}, стилей {1}, переменных {2}', plan.found.components, plan.found.styles, plan.found.variables)),
+        h('p', { class: 'libraries-note' }, tr(sw.from ? 'Совпало по именам: компонентов {0}, стилей {1}, переменных {2}' : 'Найдены совпадения: компонентов {0}, стилей {1}, переменных {2}', plan.found.components, plan.found.styles, plan.found.variables)),
       );
-      if (plan.missing.length) section.append(h('p', { class: 'libraries-note' }, tr('Без пары, останутся из «{0}»: {1}', sw.from.name, plan.missing.slice(0, 12).join(', ') + (plan.missing.length > 12 ? '…' : ''))));
+      if (plan.missing.length) section.append(h('p', { class: 'libraries-note' }, tr('Без пары, останутся из «{0}»: {1}', sw.from?.name ?? 'Figma', plan.missing.slice(0, 12).join(', ') + (plan.missing.length > 12 ? '…' : ''))));
       section.append(h('p', { class: 'libraries-note' }, tr('Свои тексты и цвета в копиях сохранятся, если слои в новой библиотеке называются так же.')));
     }
-    const go = h('button', { class: 'text-button primary', type: 'button', disabled: !plan || !sw.payload || editor.doc.readOnly }, tr('Заменить'));
+    const go = h('button', { class: 'text-button primary', type: 'button', disabled: !plan || !sw.payload || editor.doc.readOnly || (!sw.from && plan.instances === 0) }, sw.from ? tr('Заменить') : tr('Связать'));
     go.addEventListener('click', () => {
       if (!plan || !sw.payload) return;
-      swapLibrary(editor, plan, sw.payload);
-      editor.toast(tr('Библиотека заменена на «{0}». Отменить — ⌘Z', sw.payload.name ?? ''));
+      if (sw.from) {
+        swapLibrary(editor, plan, sw.payload);
+        editor.toast(tr('Библиотека заменена на «{0}». Отменить — ⌘Z', sw.payload.name ?? ''));
+      } else {
+        const current = planFigmaLibraryLink(editor.doc, sw.payload);
+        if (current.instances !== plan.instances || current.ids.size !== plan.ids.size
+          || [...current.ids].some(([from, to]) => plan.ids.get(from) !== to)) {
+          sw.plan = current;
+          return this.render();
+        }
+        const changed = linkFigmaLibrary(editor, sw.payload);
+        if (!changed) return this.render();
+        editor.toast(tr('Связано с библиотекой «{0}». Отменить — ⌘Z', sw.payload.name ?? ''));
+      }
       this.swap = null;
       this.host.changed();
       this.render();
@@ -237,7 +257,7 @@ export class LibrariesDialog {
       const payload = { ...fetched, fileId: sw.to, name: info?.name ?? fetched.name };
       if (this.swap !== sw) return;
       sw.payload = payload;
-      sw.plan = planLibrarySwap(this.host.editor.doc, sw.from.fileId, payload);
+      sw.plan = sw.from ? planLibrarySwap(this.host.editor.doc, sw.from.fileId, payload) : planFigmaLibraryLink(this.host.editor.doc, payload);
     } catch (error) {
       this.host.editor.toast(error instanceof CloudError ? error.message : tr('Не удалось загрузить библиотеки'), 'error');
     } finally {

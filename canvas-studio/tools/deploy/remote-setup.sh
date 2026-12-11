@@ -157,10 +157,16 @@ log "nginx"
 SERVER_NAME="${DOMAIN:-_}"
 cat > /etc/nginx/sites-available/canvas-studio <<NGINX
 map \$http_upgrade \$connection_upgrade { default upgrade; '' close; }
+map \$uri \$canvas_log_path {
+  ~^/api/tests/ /api/tests/;
+  default \$uri;
+}
+log_format canvas_redacted escape=json '{"time":"\$time_iso8601","method":"\$request_method","path":"\$canvas_log_path","status":\$status,"bytes":\$body_bytes_sent,"duration":\$request_time}';
 server {
   listen 80 default_server;
   listen [::]:80 default_server;
   server_name $SERVER_NAME;
+  access_log /var/log/nginx/canvas-studio-access.log canvas_redacted;
   client_max_body_size 80m;
   gzip on;
   gzip_types text/css text/javascript application/javascript application/json application/x-ndjson image/svg+xml;
@@ -185,6 +191,7 @@ server {
   listen 80;
   listen [::]:80;
   server_name $HOST;
+  access_log /var/log/nginx/canvas-studio-access.log canvas_redacted;
   location / { return 301 https://$DOMAIN\$request_uri; }
 }
 NGINX

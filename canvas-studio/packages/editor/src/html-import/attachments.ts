@@ -1,10 +1,12 @@
 // Files for a layout from a description (FEAT-172): a table of prices for a
-// menu, a list of orders for a dashboard, a text for a landing page. The model
-// reads only text, so every file becomes text here, in the browser: a
-// spreadsheet — its sheets as tab-separated rows, a Word or PowerPoint file —
-// its paragraphs and table rows, a plain text file — as it is.
+// menu, a list of orders for a dashboard, a text for a landing page. Text
+// files become text here, in the browser: a spreadsheet — its sheets as
+// tab-separated rows, a Word or PowerPoint file — its paragraphs and table
+// rows, a plain text file — as it is. A picture is a separate path
+// (layoutImage): the browser shrinks it and the model receives the pixels.
 
 import { tr } from '#core';
+import { IMAGE_URL_MAX, isHtmlReference } from '../../../core/src/ai-layout.ts';
 import { unzip } from '../fig/archive.ts';
 
 export interface Attachment {
@@ -17,7 +19,6 @@ export interface Attachment {
 /** One file's text at most… */
 export const FILE_CHARS = 40_000;
 /** …and all files together (the server checks the same). */
-export const FILES_CHARS = 80_000;
 /** Rows of one sheet: a layout shows a few dozen anyway. */
 const SHEET_ROWS = 300;
 
@@ -139,11 +140,58 @@ export async function readAttachment(name: string, bytes: Uint8Array): Promise<A
     else throw new Error('kind');
   } catch (error) {
     if (error instanceof Error && error.message === 'kind') {
-      throw new Error(/\.(png|jpe?g|gif|webp|svg|heic)$/i.test(name) ? tr('«{0}»: картинки нейросеть не видит, опишите, что на ней, словами', name) : tr('«{0}»: такой файл не прочитать. Подойдут .xlsx, .csv, .docx, .pptx, .txt, .json', name));
+      throw new Error(/\.(png|jpe?g|gif|webp|svg|hei[cf]|bmp|tiff?|avif|ico)$/i.test(name) ? tr('«{0}»: нейросеть видит картинки PNG, JPEG, GIF и WebP.', name) : tr('«{0}»: такой файл не прочитать. Подойдут .xlsx, .csv, .docx, .pptx, .txt, .json', name));
     }
     throw new Error(tr('«{0}» не открылся. Возможно, файл повреждён', name));
   }
   text = text.trim();
   if (!text) throw new Error(tr('«{0}»: в файле нет текста', name));
+  if (isHtmlReference(name)) {
+    // Keep the data URL and its media type, but remove bytes the text model cannot use.
+    return { name, text: text.replace(/(data:[^\s"'<>(),]*;base64,)[a-z0-9+/=]+/gi, '$1') };
+  }
   return text.length > FILE_CHARS ? { name, text: text.slice(0, FILE_CHARS), cut: true } : { name, text };
+}
+
+const IMAGE_SIDE = 1568;
+
+/**
+ * A picture for the layout model. The long side is at most 1568 px: the model
+ * shrinks further, and a full-size screenshot would blow the request. PNG stays
+ * PNG while it fits; otherwise a JPEG on a white background.
+ */
+export async function layoutImage(file: File): Promise<{ name: string; url: string }> {
+  if (file.size > 20 * 1024 * 1024) throw new Error(tr('«{0}» больше 20 МБ. Сожмите картинку и приложите её снова.', file.name));
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error(tr('«{0}» не открылся как картинка.', file.name));
+  }
+  try {
+    const scale = Math.min(1, IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error(tr('«{0}» не открылся как картинка.', file.name));
+    const png = file.type === 'image/png' || /\.png$/i.test(file.name);
+    if (png) {
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      const asPng = canvas.toDataURL('image/png');
+      if (asPng.length <= IMAGE_URL_MAX) return { name: file.name || 'image.png', url: asPng };
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    for (const quality of [0.9, 0.75, 0.6]) {
+      const url = canvas.toDataURL('image/jpeg', quality);
+      if (url.length <= IMAGE_URL_MAX) return { name: file.name || 'image.jpg', url };
+    }
+    throw new Error(tr('«{0}» слишком подробная. Уменьшите её и приложите снова.', file.name));
+  } finally {
+    bitmap.close();
+  }
 }

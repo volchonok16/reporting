@@ -10,9 +10,7 @@ body { width: 1200px; height: 630px; overflow: hidden; font-family: Inter, syste
 .text { position: absolute; left: 72px; top: 64px; width: 540px; }
 .brand { display: flex; align-items: center; gap: 14px; font-size: 30px; font-weight: 700; }
 .brand img { width: 48px; height: 48px; }
-.badge { display: inline-flex; align-items: center; gap: 8px; margin-top: 36px; padding: 7px 14px 7px 7px; border-radius: 999px; background: #f1edff; color: #3b2a8f; font-size: 18px; font-weight: 600; }
-.badge b { padding: 3px 10px; border-radius: 999px; background: #9747ff; color: #fff; font-size: 15px; }
-h1 { margin: 22px 0 0; font-size: 56px; line-height: 1.04; letter-spacing: -0.03em; font-weight: 800; }
+h1 { margin: 48px 0 0; font-size: 56px; line-height: 1.04; letter-spacing: -0.03em; font-weight: 800; }
 p { margin: 22px 0 0; font-size: 23px; line-height: 1.4; color: #4a4a4a; }
 .chips { position: absolute; left: 72px; bottom: 56px; display: flex; gap: 10px; }
 .chips span { padding: 9px 16px; border-radius: 999px; font-size: 19px; font-weight: 600; }
@@ -22,16 +20,18 @@ p { margin: 22px 0 0; font-size: 23px; line-height: 1.4; color: #4a4a4a; }
 .diagram { background: #0d9488; color: #fff; }
 .shot { position: absolute; border-radius: 16px; overflow: hidden; border: 1px solid rgba(0,0,0,0.08); background: #f4f4f4; }
 .shot img { width: 100%; height: 100%; object-fit: cover; object-position: left top; }
-.editor { left: 660px; top: 48px; width: 680px; height: 425px; box-shadow: 0 20px 50px rgba(30, 30, 80, 0.14); }
-.deck { left: 700px; top: 290px; width: 520px; height: 325px; box-shadow: 0 24px 60px rgba(30, 30, 80, 0.28); }
+/* Both windows stay inside the 1200×630 frame and share a right edge.
+   Safari's start-page card shows this whole picture, and a window that runs
+   past the edge is sliced off and looks crooked. */
+.editor { left: 664px; top: 36px; width: 488px; height: 305px; box-shadow: 0 16px 40px rgba(30, 30, 80, 0.14); }
+.deck { left: 752px; top: 300px; width: 400px; height: 250px; box-shadow: 0 18px 44px rgba(30, 30, 80, 0.22); }
 </style>
 </head>
 <body>
 <div class="text">
   <div class="brand"><img src="/apps/web/icons/logo.svg" alt=""><span>Симметрика</span></div>
-  <div class="badge"><b>Новое</b><span>Макет по описанию</span></div>
   <h1>Общее место для идей, схем и макетов</h1>
-  <p>Макеты и прототипы, презентации, доски и схемы по тексту — в браузере, для всей команды.</p>
+  <p>Макеты, презентации, доски и схемы для совместной работы в браузере и на Mac.</p>
 </div>
 <div class="chips"><span class="design">Макеты</span><span class="slides">Презентации</span><span class="board">Доски</span><span class="diagram">Схемы</span></div>
 <div class="shot editor"><img src="/apps/web/landing/editor.webp" alt=""></div>

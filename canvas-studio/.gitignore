@@ -5,3 +5,4 @@ node_modules/
 data/
 # Secrets for deploy.sh --env (docs/DEPLOY.md): never committed
 env.txt
+dist-macos/

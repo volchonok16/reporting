@@ -62,7 +62,7 @@ function htmlRows(html: string): TableRows | null {
 }
 
 /** Tab-separated text (what spreadsheets put as plain text): quoted cells may hold tabs, line breaks and "". */
-function tsvRows(text: string): TableRows {
+function delimitedRows(text: string, delimiter: string): TableRows {
   const rows: TableRows = [];
   let row: string[] = [];
   let cell = '';
@@ -82,7 +82,7 @@ function tsvRows(text: string): TableRows {
     if (c === '"' && atStart) {
       quoted = true;
       atStart = false;
-    } else if (c === '\t') {
+    } else if (c === delimiter) {
       row.push(cell);
       cell = '';
       atStart = true;
@@ -97,7 +97,7 @@ function tsvRows(text: string): TableRows {
       atStart = false;
     }
   }
-  if (cell || row.length) {
+  if (!atStart || row.length) {
     row.push(cell);
     rows.push(row);
   }
@@ -121,10 +121,20 @@ export function tableFromClipboard(html: string | null, text: string | null): Ta
   const fromHtml = html ? htmlRows(html) : null;
   let rows = fromHtml ? tidy(fromHtml) : null;
   if (!rows || rows.length * (rows[0]?.length ?? 0) < 2) {
-    rows = text && text.includes('\t') ? tidy(tsvRows(text)) : null;
+    rows = text && text.includes('\t') ? tidy(delimitedRows(text, '\t')) : null;
   }
   if (!rows || rows.length === 0 || rows[0]!.length === 0 || rows.length * rows[0]!.length < 2) return null;
   return rows.slice(0, 200).map((r) => r.slice(0, 50));
+}
+
+/** Parse a data refresh without trimming cells or dropping empty columns. */
+export function tableFromDelimitedFile(text: string, tsv: boolean): TableRows {
+  const source = text.replace(/^\uFEFF/, '');
+  if (tsv) return delimitedRows(source, '\t');
+  const comma = delimitedRows(source, ',');
+  const semicolon = delimitedRows(source, ';');
+  const fits = (rows: TableRows) => (rows[0]?.length ?? 0) > 1 && rows.every((row) => row.length === rows[0]!.length);
+  return fits(semicolon) && !fits(comma) ? semicolon : comma;
 }
 
 // ---------- the look ----------

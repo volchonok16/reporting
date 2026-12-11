@@ -4,7 +4,7 @@
 
 import { safeLink, type Document, type NodeId } from '#core';
 import { apply, invert, type Point } from '#geometry';
-import { indexAt, runStyleAt, textStyleOf, type TextMeasurer } from '#layout';
+import { indexAt, runStyleAt, textBlockTop, textStyleOf, type TextMeasurer } from '#layout';
 import type { SceneGraph } from '#render';
 
 /** The link of the character under a world point of a text layer, or null. */
@@ -19,8 +19,7 @@ export function linkAt(doc: Document, scene: SceneGraph, measurer: TextMeasurer,
   const h = doc.get(id, 'height');
   const autoWidth = doc.get(id, 'textAutoResize') === 'WIDTH_AND_HEIGHT';
   const { layout } = measurer.measure(textStyleOf(doc, id), autoWidth ? null : w);
-  const valign = doc.get(id, 'textAlignV');
-  const top = valign === 'CENTER' ? (h - layout.height) / 2 : valign === 'BOTTOM' ? h - layout.height : 0;
+  const top = textBlockTop(doc.get(id, 'textAlignV'), h, layout.height);
   if (p.y < top || p.y > top + layout.height) return null;
   const index = indexAt(layout, p.x, p.y - top, measurer, w, doc.get(id, 'textAlignH'));
   // indexAt gives the caret position nearest to the point: the character is the one it stands before or after.

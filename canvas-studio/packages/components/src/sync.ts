@@ -28,7 +28,7 @@ import { type Document, type NodeId, type NodeProps, type NodeType, type PropKey
 import { constrainSpan } from '#layout';
 
 /** Never copied from a source and never overridable. */
-const LOCAL_KEYS: ReadonlySet<string> = new Set(['deleted', 'overrides', 'componentKey', 'parkedOverrides', 'componentProps', 'description', 'layerKey', 'slotFilled', 'annotations', 'devResources', 'codeConnect', 'bpKey', 'breakpoint']);
+const LOCAL_KEYS: ReadonlySet<string> = new Set(['deleted', 'overrides', 'componentKey', 'figmaAssetKey', 'parkedOverrides', 'componentProps', 'description', 'layerKey', 'slotFilled', 'annotations', 'devResources', 'codeConnect', 'bpKey', 'breakpoint', 'sharedSlideElement', 'sharedSlideCopy']);
 const GEOMETRY_KEYS: ReadonlySet<string> = new Set(['x', 'y', 'width', 'height', 'rotation']);
 /** Properties copied from the source (geometry is handled separately). */
 const COPY_KEYS: readonly PropKey[] = PROP_KEYS.filter((k) => !LOCAL_KEYS.has(k) && !GEOMETRY_KEYS.has(k));
@@ -41,7 +41,6 @@ export type Ctx = {
   tx: Transaction;
   /** Nodes written by synchronisation in the current round. */
   modified: Set<NodeId>;
-  structural: boolean;
 };
 
 // ---------- queries ----------
@@ -170,7 +169,7 @@ export function wouldCreateCycle(doc: Document, component: NodeId, parent: NodeI
 
 // ---------- index ----------
 
-/** source id → nodes synced from it. Rebuilt per transaction that touches components. */
+/** source id → nodes synced from it. */
 export class SourceIndex {
   private readonly bySource = new Map<NodeId, NodeId[]>();
 
@@ -193,6 +192,17 @@ export class SourceIndex {
   dependents(source: NodeId): readonly NodeId[] {
     return this.bySource.get(source) ?? [];
   }
+}
+
+const sourceIndexes = new WeakMap<Document, { revision: number; index: SourceIndex }>();
+
+function currentSourceIndex(doc: Document): SourceIndex {
+  const revision = doc.store.componentLinkRevision;
+  const cached = sourceIndexes.get(doc);
+  if (cached?.revision === revision) return cached.index;
+  const index = new SourceIndex(doc);
+  sourceIndexes.set(doc, { revision, index });
+  return index;
 }
 
 // ---------- overrides ----------
@@ -430,7 +440,6 @@ function createMirror(ctx: Ctx, parent: NodeId, source: NodeId, depth: number): 
     mainComponent: doc.type(source) === 'INSTANCE' ? doc.get(source, 'mainComponent') : null,
   });
   ctx.modified.add(id);
-  ctx.structural = true;
   unpark(ctx, parkingRoot(doc, parent), id);
   syncNode(ctx, id, true, depth + 1);
   return id;
@@ -461,14 +470,12 @@ function syncChildren(ctx: Ctx, id: NodeId, source: NodeId, deep: boolean, depth
     if (root) park(ctx, root, extra);
     tx.delete(extra);
     ctx.modified.add(extra);
-    ctx.structural = true;
   }
   // Keep the order of the source.
   const now = doc.children(id);
   if (now.length !== ordered.length || now.some((c, i) => c !== ordered[i])) {
     ordered.forEach((child, i) => tx.move(child, id, { index: i }));
     ctx.modified.add(id);
-    ctx.structural = true;
   }
 }
 
@@ -507,9 +514,9 @@ export function syncComponents(doc: Document, tx: Transaction, touched: Iterable
   let pending = new Set<NodeId>();
   for (const id of touched) if (related(doc, id)) pending.add(id);
   if (pending.size === 0) return;
-  let index = new SourceIndex(doc);
-  const ctx: Ctx = { doc, tx, modified: new Set(), structural: false };
+  const ctx: Ctx = { doc, tx, modified: new Set() };
   for (let round = 0; round < MAX_ROUNDS && pending.size > 0; round++) {
+    const index = currentSourceIndex(doc);
     const work = new Map<NodeId, boolean>();
     for (const t of pending) {
       // An edited instance (or instance layer) re-syncs itself; deep on the user's own edit.
@@ -524,11 +531,9 @@ export function syncComponents(doc: Document, tx: Transaction, touched: Iterable
       }
     }
     ctx.modified = new Set();
-    ctx.structural = false;
     // Parents before children, so constraints see the final parent size.
     const ordered = [...work].filter(([id]) => alive(doc, id)).sort((a, b) => doc.store.ancestors(a[0]).length - doc.store.ancestors(b[0]).length);
     for (const [id, deep] of ordered) syncNode(ctx, id, deep);
-    if (ctx.structural) index = new SourceIndex(doc);
     pending = ctx.modified;
   }
 }

@@ -4,7 +4,7 @@
 
 import { tr, type Color, type NodeId, type Paint } from '#core';
 import type { Editor } from '../editor.ts';
-import { addColumn, addRow, alignCellsV, blankRows, cellAlignV, cellPlace, cellRect, cellsOfSelection, cellTexts, insertTable, mergeCells, removeColumn, removeRow, setHeader, styleCellTexts, tableMerges, tableOf, tableShape, unmergeCell, type CellAlignV } from '../tables.ts';
+import { addColumn, addRow, alignCellsV, blankRows, cellAlignV, cellPlace, cellRect, cellsOfSelection, cellTexts, fillCells, insertTable, mergeCells, removeColumn, removeRow, setHeader, styleCellTexts, tableFromDelimitedFile, tableMerges, tableOf, tableShape, unmergeCell, type CellAlignV } from '../tables.ts';
 import type { MenuItem } from './context-menu.ts';
 import { openDialog } from './dialog.ts';
 import { h, icon } from './dom.ts';
@@ -104,6 +104,36 @@ export function mergeActions(editor: Editor, ids: readonly NodeId[]): { merge: (
   return { merge: merged && rect && rect.r1 - rect.r0 + 1 === merged.rows && rect.c1 - rect.c0 + 1 === merged.cols ? null : merge, split };
 }
 
+function refreshTableData(editor: Editor, table: NodeId): void {
+  const input = h('input', { type: 'file', accept: '.csv,.tsv,text/csv,text/tab-separated-values' }) as HTMLInputElement;
+  const doc = editor.doc;
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 2 * 1024 * 1024) {
+        editor.toast(tr('Размер файла данных не должен превышать 2 МБ.'));
+        return;
+      }
+      const data = tableFromDelimitedFile(await file.text(), /\.tsv$/i.test(file.name));
+      if (editor.doc !== doc || doc.readOnly || !doc.get(table, 'table')) return;
+      const { rows, cols } = tableShape(doc, table);
+      if (data.length !== rows || data.some((row) => row.length !== cols)) {
+        editor.toast(tr('Файл данных должен содержать {0} строк и {1} столбцов.', rows, cols));
+        return;
+      }
+      if (tableMerges(doc, table).length) {
+        editor.toast(tr('Перед обновлением данных разъедините ячейки таблицы.'));
+        return;
+      }
+      fillCells(editor, table, 0, 0, data);
+    } catch {
+      editor.toast(tr('Не удалось обновить данные таблицы.'));
+    }
+  }, { once: true });
+  input.click();
+}
+
 /** The «Таблица» section of the right panel, when the selection is in a table. */
 export function buildTableSection(editor: Editor, section: (title: string, ...actions: HTMLElement[]) => HTMLElement, ids: readonly NodeId[]): void {
   const t = target(editor, ids);
@@ -124,6 +154,7 @@ export function buildTableSection(editor: Editor, section: (title: string, ...ac
     h(
       'div',
       { class: 'tb-actions' },
+      button('reset', tr('Обновить из CSV или TSV…'), () => refreshTableData(editor, t.table)),
       button('plus', tr('Строка выше'), () => addRow(editor, t.table, row)),
       button('plus', tr('Строка ниже'), () => addRow(editor, t.table, row + 1)),
       button('plus', tr('Столбец слева'), () => addColumn(editor, t.table, col)),

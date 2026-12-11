@@ -82,6 +82,14 @@ function layoutGantt(data, options = {}) {
         effectiveDayWidth = Math.max(minDayWidth, maxChartWidth / totalDays);
         chartWidth = totalDays * effectiveDayWidth;
     }
+    // The right-panel slider. Applied after the cap, so a long plan can be pulled in.
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('gantt', options.spacingScale)
+        : 1;
+    if (columnScale !== 1) {
+        effectiveDayWidth = Math.max(1, effectiveDayWidth * columnScale);
+        chartWidth = totalDays * effectiveDayWidth;
+    }
 
     const taskPositions = [];
     let y = topMargin + headerHeight;
@@ -93,6 +101,21 @@ function layoutGantt(data, options = {}) {
             ? diffCalendarDays(minDate, d)
             : Math.round((d.getTime() - minDate.getTime()) / (1000 * 60 * 60 * 24));
         return leftMargin + Math.max(0, diffStart) * effectiveDayWidth;
+    }
+
+    const nameMaxWidth = Math.max(140, leftMargin - 28);
+    const nameLineHeight = 15;
+    const nameLineCap = 8;
+    function nameLinesOf(text) {
+        const raw = String(text || '').trim();
+        if (!raw) return [''];
+        const lines = (typeof wrapTextLines === 'function')
+            ? wrapTextLines(raw, nameMaxWidth, 12)
+            : [raw];
+        if (lines.length <= nameLineCap) return lines.length ? lines : [raw];
+        const cut = lines.slice(0, nameLineCap);
+        cut[nameLineCap - 1] = String(cut[nameLineCap - 1] || '').replace(/[-\s]+$/u, '') + '…';
+        return cut;
     }
 
     sections.forEach(section => {
@@ -108,12 +131,15 @@ function layoutGantt(data, options = {}) {
             ? Math.max(4, xForDate(secMax) + effectiveDayWidth - rollupX)
             : 0;
 
+        const headerLines = nameLinesOf(section.name);
+        const headerRow = Math.max(sectionHeaderHeight, headerLines.length * nameLineHeight + 8);
         taskPositions.push({
             isSectionHeader: true,
             name: section.name,
+            nameLines: headerLines,
             sectionName: section.name,
             rowY: y,
-            rowHeight: sectionHeaderHeight,
+            rowHeight: headerRow,
             x: leftMargin,
             y: y,
             width: 0,
@@ -122,10 +148,12 @@ function layoutGantt(data, options = {}) {
             rollupX,
             rollupWidth: rollupW
         });
-        y += sectionHeaderHeight;
-        contentHeight += sectionHeaderHeight;
+        y += headerRow;
+        contentHeight += headerRow;
 
         section.tasks.forEach(task => {
+            const lines = nameLinesOf(task.name);
+            const nameBlock = Math.max(rowHeight, lines.length * nameLineHeight + 10);
             let extraHeight = 0;
             let commentLines = 0;
             if (task.comment) {
@@ -133,9 +161,9 @@ function layoutGantt(data, options = {}) {
                 extraHeight = commentLines * commentLineHeight + commentPadding;
             }
             if (task.assignee) {
-                extraHeight += 12;
+                extraHeight += 14;
             }
-            const currentRowHeight = rowHeight + extraHeight;
+            const currentRowHeight = nameBlock + extraHeight;
 
             let startOffset = 0;
             let duration = 1;
@@ -182,6 +210,8 @@ function layoutGantt(data, options = {}) {
                 height: barHeight,
                 rowY: y,
                 rowHeight: currentRowHeight,
+                nameLines: lines,
+                nameBlock,
                 sectionName: section.name,
                 duration: duration,
                 originalDuration: task.duration,

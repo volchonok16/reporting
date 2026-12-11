@@ -134,6 +134,31 @@ function isTreeSpacingLayout(layout) {
     return TREE_SPACING_LAYOUTS.indexOf(layout) !== -1;
 }
 
+/** Distance between columns: Gantt scale, kanban, flows, phases. 1 is today's pitch. */
+const COLUMN_SPACING_LAYOUTS = ['gantt', 'sequence', 'sankey', 'wave', 'secret', 'rollout', 'lanes', 'perspective', 'journey', 'flowchart'];
+const COLUMN_SPACING_MIN = 0.2;
+const COLUMN_SPACING_MAX = 1.6;
+const COLUMN_SPACING_PRESETS = { compact: 0.55, normal: 1, spacious: 1.35 };
+
+function clampColumnSpacingScale(scale) {
+    const n = Number(scale);
+    if (!Number.isFinite(n)) return 1;
+    return Math.min(COLUMN_SPACING_MAX, Math.max(COLUMN_SPACING_MIN, n));
+}
+
+function isColumnSpacingLayout(layout) {
+    return COLUMN_SPACING_LAYOUTS.indexOf(layout) !== -1;
+}
+
+/** The column pitch for this build. An explicit scale wins; otherwise the file's saved value. */
+function columnSpacingScale(layout, explicit) {
+    if (explicit != null && explicit !== '') return clampColumnSpacingScale(explicit);
+    const bag = (typeof window !== 'undefined' && window.diagramColumnSpacing) || null;
+    const key = layout || ((typeof window !== 'undefined' && window.currentLayout) || '');
+    if (bag && typeof bag[key] === 'number') return clampColumnSpacingScale(bag[key]);
+    return 1;
+}
+
 function getClassicLayoutGaps(scale) {
     const s = clampTreeSpacingScale(scale == null ? getTreeSpacingScale('classic') : scale);
     return {

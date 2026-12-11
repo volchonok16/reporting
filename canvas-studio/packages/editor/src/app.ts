@@ -1340,13 +1340,13 @@ export class App {
       },
       onDeleted: () => {
         this.live = null;
-        void offline.remove(fileId);
+        void offline.remove(fileId, backend instanceof CloudBackend ? backend.user?.id : undefined);
         void showMessage({ title: tr('Файл удалён'), message: tr('Владелец удалил этот файл. Вы вернётесь к списку файлов.'), confirm: tr('К файлам') }).then(() => location.assign(HOME_URL));
       },
       onRole: (role) => this.roleChanged(role as Role),
       onRevoked: () => {
         this.live = null;
-        void offline.remove(fileId);
+        void offline.remove(fileId, backend instanceof CloudBackend ? backend.user?.id : undefined);
         this.resetPeers();
         this.editor.doc.readOnly = true;
         void showMessage({ title: tr('Доступ к файлу закрыт'), message: tr('Владелец закрыл вам доступ к этому файлу. Вы вернётесь к списку файлов.'), confirm: tr('К файлам') }).then(() => location.assign(HOME_URL));

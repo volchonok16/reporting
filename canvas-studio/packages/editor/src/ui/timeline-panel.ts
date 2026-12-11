@@ -11,7 +11,7 @@ import type { Canvas2DRenderer } from '#render';
 import { download, h, icon } from './dom.ts';
 import { animatedLayers, motionFrameOf, shownValue } from '../motion/model.ts';
 
-const PROP_LABELS: Record<MotionProp, string> = { x: 'X', y: 'Y', rotation: tr('Поворот'), scale: tr('Масштаб'), opacity: tr('Прозрачность') };
+const PROP_LABELS: Record<MotionProp, string> = { x: 'X', y: 'Y', rotation: tr('Поворот'), scale: tr('Масштаб'), opacity: tr('Непрозрачность') };
 
 /** Shown as people think of it: rotation in degrees, scale and opacity in percent. */
 const toShown = (prop: MotionProp, v: number) => (prop === 'scale' || prop === 'opacity' ? Math.round(v * 1000) / 10 : Math.round(v * 100) / 100);

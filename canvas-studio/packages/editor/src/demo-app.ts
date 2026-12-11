@@ -329,7 +329,7 @@ function buildBooking(ctx: Ctx, page: NodeId, kit: Kit, x: number): { screen: No
 
 /** A yellow note on the canvas. */
 function note(ctx: Ctx, parent: NodeId, title: string, lines: readonly string[]): NodeId {
-  const frame = ctx.tx.create('FRAME', parent, { name: title, width: 340, layoutMode: 'VERTICAL', sizingV: { mode: 'HUG' }, itemSpacing: 8, paddingTop: 20, paddingRight: 20, paddingBottom: 20, paddingLeft: 20, cornerRadius: 14, fills: [solid(c('#FFF8E1'))] });
+  const frame = ctx.tx.create('FRAME', parent, { name: title, tutorialNote: true, width: 340, layoutMode: 'VERTICAL', sizingV: { mode: 'HUG' }, itemSpacing: 8, paddingTop: 20, paddingRight: 20, paddingBottom: 20, paddingLeft: 20, cornerRadius: 14, fills: [solid(c('#FFF8E1'))] });
   ctx.tx.create('TEXT', frame, { name: title, characters: title, fontSize: 18, fontWeight: 700, textAutoResize: 'HEIGHT', sizingH: { mode: 'FILL' }, fills: [solid(c('#3D3D3D'))] });
   for (const line of lines) ctx.tx.create('TEXT', frame, { name: line.slice(0, 32), characters: line, fontSize: 14, lineHeight: { unit: 'PERCENT', value: 140 }, textAutoResize: 'HEIGHT', sizingH: { mode: 'FILL' }, fills: [solid(c('#3D3D3D'))] });
   return frame;

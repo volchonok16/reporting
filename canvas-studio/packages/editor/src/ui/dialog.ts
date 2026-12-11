@@ -12,6 +12,7 @@ import { fadeAway } from './motion-ui.ts';
 
 export interface Frame {
   title: string;
+  role?: 'dialog' | 'alertdialog';
   body: HTMLElement[];
   confirm: string;
   /** Cancel button text; null — no cancel button (a message). */
@@ -19,6 +20,8 @@ export interface Frame {
   danger?: boolean;
   /** Checks the input before closing; returns an error text or null. */
   validate?: () => string | null;
+  /** Submits before closing, or returns an error to keep the form open. */
+  submit?: () => Promise<string | null>;
   /** Element to focus first. */
   focus?: () => HTMLElement | null;
 }
@@ -38,24 +41,41 @@ function open(frame: Frame): Promise<boolean> {
     const titleId = `dialog-${Math.random().toString(36).slice(2)}`;
     const form = h(
       'form',
-      { class: 'dialog', role: frame.cancel === null ? 'alertdialog' : 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, novalidate: true },
+      { class: 'dialog', role: frame.role ?? (frame.cancel === null ? 'alertdialog' : 'dialog'), 'aria-modal': 'true', 'aria-labelledby': titleId, novalidate: true },
       h('header', { class: 'dialog-header' }, h('h2', { id: titleId }, frame.title), close),
       h('div', { class: 'dialog-body' }, ...frame.body, error),
       h('footer', { class: 'dialog-footer' }, ...(cancel ? [cancel] : []), ok),
     );
     const overlay = h('div', { class: 'dialog-overlay' }, form);
     let done = false;
+    let sending = false;
     const finish = (result: boolean) => {
-      if (done) return;
+      if (done || sending) return;
       done = true;
       fadeAway(overlay);
       overlay.remove();
       previous?.focus?.();
       resolve(result);
     };
-    form.addEventListener('submit', (e) => {
+    form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const problem = frame.validate?.() ?? null;
+      if (done || sending) return;
+      let problem = frame.validate?.() ?? null;
+      if (!problem && frame.submit) {
+        sending = true;
+        error.textContent = '';
+        ok.disabled = close.disabled = true;
+        if (cancel) cancel.disabled = true;
+        try {
+          problem = await frame.submit();
+        } catch (failure) {
+          problem = failure instanceof Error ? failure.message : String(failure);
+        } finally {
+          sending = false;
+          ok.disabled = close.disabled = false;
+          if (cancel) cancel.disabled = false;
+        }
+      }
       if (problem) {
         error.textContent = problem;
         return;
@@ -76,7 +96,7 @@ function open(frame: Frame): Promise<boolean> {
       }
       // Keep Tab inside the dialog.
       if (e.key === 'Tab') {
-        const items = [...form.querySelectorAll<HTMLElement>('button, input, textarea, select')].filter((el) => !el.hasAttribute('disabled'));
+        const items = [...form.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href]')].filter((el) => !el.hasAttribute('disabled'));
         const first = items[0];
         const last = items[items.length - 1];
         if (e.shiftKey && document.activeElement === first) {
@@ -127,6 +147,23 @@ export async function askPassword(options: { title: string; lines: string[]; lab
     focus: () => input,
   });
   return ok ? input.value : null;
+}
+
+/** Asks to tick some of the given choices. Resolves the ticked ids, or null if cancelled. At least one must be ticked. */
+export async function askChoices(options: { title: string; hint?: string; choices: { id: string; label: string }[]; confirm: string; cancel?: string }): Promise<string[] | null> {
+  const boxes = options.choices.map((c) => ({ id: c.id, box: h('input', { type: 'checkbox' }) as HTMLInputElement, label: c.label }));
+  const ok = await open({
+    title: options.title,
+    body: [
+      ...(options.hint ? [h('p', { class: 'dialog-hint' }, options.hint)] : []),
+      ...boxes.map((c) => h('label', { class: 'dialog-check' }, c.box, h('span', {}, c.label))),
+    ],
+    confirm: options.confirm,
+    cancel: options.cancel ?? tr('Отмена'),
+    validate: () => (boxes.some((c) => c.box.checked) ? null : tr('Выберите хотя бы один проект')),
+    focus: () => boxes[0]?.box ?? null,
+  });
+  return ok ? boxes.filter((c) => c.box.checked).map((c) => c.id) : null;
 }
 
 /** Asks to confirm an action; resolves true if confirmed. */

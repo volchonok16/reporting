@@ -623,6 +623,69 @@ export class VariablesController {
     return ids.filter((id) => this.doc.store.isAlive(id) && spec.read(this.doc, id) !== undefined);
   }
 
+  /** Creates a colour variable and binds the paint in the same undo step. */
+  createColorFromPaint(field: string, ids: readonly NodeId[]): NodeId | null {
+    const d = this.doc;
+    const spec = fieldSpec(field);
+    if (d.readOnly || spec?.type !== 'COLOR') return null;
+    const targets = this.targets(field, ids);
+    const value = targets[0] ? spec.read(d, targets[0]) : undefined;
+    if (!isColorValue(value) || !targets.every((id) => {
+      const color = spec.read(d, id);
+      return isColorValue(color) && colorToHex(color, true) === colorToHex(value, true);
+    })) return null;
+    let collection = d.collections().find((id) => !isExtension(d, id));
+    let variable: NodeId | null = null;
+    this.editor.commit(tr('Создать переменную из цвета'), (tx) => {
+      collection ??= tx.create('VARIABLE_COLLECTION', d.rootId, {
+        name: this.uniqueName(d.rootId, tr('Цвета')),
+        modes: [{ id: this.newId(), name: tr('Режим 1') }],
+      });
+      const varValues = Object.fromEntries(d.get(collection, 'modes').map((mode) => [mode.id, value]));
+      const name = this.uniqueName(collection, colorToHex(value, value.a < 1));
+      variable = tx.create('VARIABLE', collection, { name, varType: 'COLOR', varValues });
+      for (const id of targets) tx.set(id, 'boundVariables', { ...d.get(id, 'boundVariables'), [field]: variable });
+    });
+    return variable;
+  }
+
+  matchingPagePaints(variable: NodeId): { id: NodeId; fields: string[] }[] {
+    const d = this.doc;
+    if (!isVariable(d, variable) || d.get(variable, 'varType') !== 'COLOR') return [];
+    const result: { id: NodeId; fields: string[] }[] = [];
+    d.store.walk(this.editor.pageId, (id) => {
+      if (!this.editor.canTransform(id) || ![id, ...d.store.ancestors(id)].every((node) => d.get(node, 'visible'))) return;
+      const color = resolveVariable(d, variable, id);
+      if (!isColorValue(color)) return;
+      const fields: string[] = [];
+      for (const prop of ['fills', 'strokes'] as const) {
+        if (d.get(id, prop === 'fills' ? 'fillStyleId' : 'strokeStyleId')) continue;
+        d.get(id, prop).forEach((paint, index) => {
+          const field = `${prop}/${index}`;
+          const spec = fieldSpec(field);
+          if (paint.type === 'SOLID' && paint.visible && !d.get(id, 'boundVariables')?.[field] && spec
+            && valueEquals(paint.color, color) && variableFits(d, variable, spec, d.type(id))) fields.push(field);
+        });
+      }
+      if (fields.length) result.push({ id, fields });
+    });
+    return result;
+  }
+
+  bindMatchingPaints(variable: NodeId, selected: ReadonlySet<NodeId>): number {
+    if (this.doc.readOnly) return 0;
+    const matches = this.matchingPagePaints(variable).filter(({ id }) => selected.has(id));
+    if (!matches.length) return 0;
+    this.editor.commit(tr('Привязать совпадающие цвета'), (tx) => {
+      for (const { id, fields } of matches) {
+        const bound = { ...this.doc.get(id, 'boundVariables') };
+        for (const field of fields) bound[field] = variable;
+        tx.set(id, 'boundVariables', bound);
+      }
+    });
+    return matches.reduce((count, { fields }) => count + fields.length, 0);
+  }
+
   /** Binds a field of the selected layers (or of `ids`) to a variable; null unbinds keeping the value. */
   bind(field: string, variable: NodeId | null, ids?: readonly NodeId[]): number {
     const d = this.doc;
@@ -751,6 +814,39 @@ export class VariablesController {
     });
   }
 
+  previewMode(ids: readonly NodeId[], collection: NodeId, mode: string | null): { changed: NodeId[]; manual: NodeId[] } {
+    const d = this.doc;
+    const selected = new Set(ids.filter((id) => d.store.isAlive(id)));
+    const roots = [...selected].filter((id) => !d.store.ancestors(id).some((parent) => selected.has(parent)));
+    const base = baseCollection(d, collection);
+    const changed: NodeId[] = [];
+    const manual: NodeId[] = [];
+    type Choice = ReturnType<VariablesController['effectiveChoice']>;
+    const visit = (id: NodeId, inherited: Choice, isRoot: boolean): void => {
+      if (!d.get(id, 'visible') || (isRoot && d.store.ancestors(id).some((node) => !d.get(node, 'visible')))) return;
+      const choice = selected.has(id)
+        ? mode === null ? inherited : { scope: collection, mode }
+        : this.explicitChoice(id, base) ?? inherited;
+      const forced = choice.mode ? { [choice.scope]: choice.mode } : undefined;
+      const bound = d.get(id, 'boundVariables') ?? {};
+      if (Object.entries(bound).some(([field, variable]) => fieldSpec(field) && !valueEquals(
+        resolveVariable(d, variable, id), resolveVariable(d, variable, id, new Set(), forced),
+      ))) changed.push(id);
+      if (d.type(id) !== 'PAGE' && (['fills', 'strokes'] as const).some((prop) => {
+        if (d.get(id, prop === 'fills' ? 'fillStyleId' : 'strokeStyleId')) return false;
+        return d.get(id, prop).some((paint, index) => {
+          if (!paint.visible) return false;
+          const field = `${prop}/${index}`;
+          if (paint.type === 'SOLID') return !bound[field];
+          return 'stops' in paint && paint.stops.some((_, stop) => !bound[`${field}/stops/${stop}`]);
+        });
+      })) manual.push(id);
+      for (const child of d.children(id)) visit(child, choice, false);
+    };
+    for (const root of roots) visit(root, this.effectiveChoice(d.parent(root), base), true);
+    return { changed, manual };
+  }
+
   /** Explicit mode of a node, or null when inherited. */
   explicitMode(id: NodeId, collection: NodeId): string | null {
     return this.doc.get(id, 'variableModes')?.[collection] ?? null;
@@ -803,7 +899,7 @@ export class VariablesController {
   /** Selects the layers of a usage list (on the first page that has any). */
   selectUsers(ids: readonly NodeId[]): void {
     const d = this.doc;
-    const layers = ids.filter((id) => d.pageOf(id) !== null);
+    const layers = [...new Set(ids)].filter((id) => d.store.isAlive(id) && d.pageOf(id) !== null);
     if (layers.length === 0) {
       this.editor.toast(tr('Переменная не используется в слоях'));
       return;

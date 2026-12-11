@@ -1,7 +1,7 @@
 /**
  * Раскладка пути пользователя: колонки = этапы.
  */
-function layoutJourney(data) {
+function layoutJourney(data, options) {
     if (!data || !data.stages || !data.stages.length) {
         return { stages: [], width: 0, height: 0, title: '', rows: [] };
     }
@@ -9,8 +9,11 @@ function layoutJourney(data) {
     const fontFam = (typeof getUiFontFamily === 'function')
         ? getUiFontFamily()
         : 'system-ui, sans-serif';
-    const colW = 196;
-    const gap = 18;
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('journey', options && options.spacingScale)
+        : 1;
+    const colW = Math.max(96, Math.round(196 * columnScale));
+    const gap = Math.max(8, Math.round(18 * columnScale));
     const pad = 28;
     const titleH = 56; // место под заголовок + легенду настроения
     const headerH = 44;

@@ -9,6 +9,31 @@ var simRenderDiagram = (function () {
     var currentTheme = 'soft';
     var hierarchyDirection = 'lr';
     var rawText = '';
+    var collapsedLines = [];
+    function foldBranches(root) {
+        if (!collapsedLines.length) return;
+        const collapsed = new Set(collapsedLines);
+        const visible = new Map();
+        const visit = (node, owner) => {
+            visible.set(node, owner || node);
+            const folded = !owner && node.children.length && collapsed.has(node.sourceLine);
+            for (const child of node.children) visit(child, owner || (folded ? node : null));
+            if (folded) {
+                node.children = [];
+                node.collapsed = true;
+            }
+        };
+        visit(root, null);
+        const routes = new Set();
+        root.extraLinks = (root.extraLinks || []).flatMap(({ from, to }) => {
+            const a = visible.get(from);
+            const b = visible.get(to);
+            const key = a.sourceLine + ':' + b.sourceLine;
+            if (a === b || routes.has(key)) return [];
+            routes.add(key);
+            return [{ from: a, to: b, originalFrom: from, originalTo: to }];
+        });
+    }
     var result = null;
     var DIAGRAM_LAYOUT_LABELS = window.DIAGRAM_LAYOUT_LABELS || {};
     function getRawText() { return rawText; }
@@ -65,6 +90,10 @@ function softSequenceColor(hex) {
     b = Math.round(b * (1 - t) + nb * t);
     return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
 }
+function columnScale() {
+    return typeof columnSpacingScale === 'function' ? columnSpacingScale(currentLayout) : 1;
+}
+
 function generateMindmap(keepView = false) {
     const raw = getRawText();
     const label = DIAGRAM_LAYOUT_LABELS[currentLayout] || 'Диаграмма';
@@ -92,7 +121,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, waveData && waveData.diagnostics);
                 return;
             }
-            const layout = layoutWave(waveData);
+            const layout = layoutWave(waveData, { layerGap: Math.max(48, Math.round(220 * columnScale())) });
             const { svg, width, height } = generateWaveSVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(waveData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -117,7 +146,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, sankeyData && sankeyData.diagnostics);
                 return;
             }
-            const layout = layoutSankey(sankeyData);
+            const layout = layoutSankey(sankeyData, { layerGap: Math.max(64, Math.round(200 * columnScale())) });
             const { svg, width, height } = generateSankeySVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(sankeyData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -167,7 +196,11 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, kanbanData && kanbanData.diagnostics);
                 return;
             }
-            const layout = layoutSecret(kanbanData);
+            const scale = columnScale();
+            const layout = layoutSecret(kanbanData, {
+                columnWidth: Math.max(120, Math.round(220 * scale)),
+                columnGap: Math.max(8, Math.round(30 * scale))
+            });
             const { svg, width, height } = generateSecretSVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(kanbanData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -224,7 +257,7 @@ function generateMindmap(keepView = false) {
             });
             const layoutData = layoutSequence(seqData.participants, seqData.items, {
                 startX: 100, startY: seqData.title ? 100 : 80, gapX: 180, gapY: 40,
-                title: seqData.title || ''
+                title: seqData.title || '', spacingScale: columnScale()
             });
             const { svg, width, height } = generateSequenceSVG(layoutData, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(seqData, layoutData);
@@ -250,7 +283,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, ganttData && ganttData.diagnostics);
                 return;
             }
-            const layout = layoutGantt(ganttData);
+            const layout = layoutGantt(ganttData, { spacingScale: columnScale() });
             const { svg, width, height } = generateGanttSVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(ganttData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -351,7 +384,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, perspData && perspData.diagnostics);
                 return;
             }
-            const layout = layoutPerspective(perspData);
+            const layout = layoutPerspective(perspData, { spacingScale: columnScale() });
             const { svg, width, height } = generatePerspectiveSVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(perspData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -451,7 +484,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, fcData && fcData.diagnostics);
                 return;
             }
-            let layout = layoutFlowchart(fcData);
+            let layout = layoutFlowchart(fcData, { spacingScale: columnScale() });
             if (typeof applyFlowchartManualOffsets === 'function'
                 && typeof getLayoutOverrides === 'function') {
                 layout = applyFlowchartManualOffsets(layout, getLayoutOverrides());
@@ -516,13 +549,13 @@ function generateMindmap(keepView = false) {
             }
             let svg; let width; let height; let layout;
             if (currentLayout === 'lanes') {
-                layout = layoutLanes(roData);
+                layout = layoutLanes(roData, { spacingScale: columnScale() });
                 ({ svg, width, height } = generateLanesSVG(layout, themes[currentTheme]));
             } else if (currentLayout === 'ribbon') {
                 layout = layoutRibbon(roData);
                 ({ svg, width, height } = generateRibbonSVG(layout, themes[currentTheme]));
             } else {
-                layout = layoutRollout(roData);
+                layout = layoutRollout(roData, { spacingScale: columnScale() });
                 ({ svg, width, height } = generateRolloutSVG(layout, themes[currentTheme]));
             }
             const diagnostics = mergeDiagnostics(roData, layout);
@@ -548,7 +581,7 @@ function generateMindmap(keepView = false) {
                 finishDiagramMount(mounted, keepView, jData && jData.diagnostics);
                 return;
             }
-            const layout = layoutJourney(jData);
+            const layout = layoutJourney(jData, { spacingScale: columnScale() });
             const { svg, width, height } = generateJourneySVG(layout, themes[currentTheme]);
             const diagnostics = mergeDiagnostics(jData, layout);
             if (shouldBlockDiagram(diagnostics)) {
@@ -588,6 +621,7 @@ function generateMindmap(keepView = false) {
             finishDiagramMount(mounted, keepView, []);
             return;
         }
+        foldBranches(root);
         assignColors(root, currentTheme);
         const spacingScale = typeof getTreeSpacingScale === 'function'
             ? getTreeSpacingScale(currentLayout)
@@ -623,6 +657,7 @@ function generateMindmap(keepView = false) {
 
     return function render(opts) {
         rawText = String(opts.text || '');
+        collapsedLines = opts.collapsedLines || [];
         currentLayout = opts.layout || 'radial';
         currentTheme = opts.theme || 'soft';
         hierarchyDirection = opts.direction === 'tb' ? 'tb' : 'lr';

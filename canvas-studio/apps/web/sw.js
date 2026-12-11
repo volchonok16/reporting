@@ -8,6 +8,9 @@
 const VERSION = '__VERSION__';
 const FILES = '__FILES__';
 const CACHE = `cs-${VERSION}`;
+const CACHE_MANIFEST = '/__cs-build-assets';
+const assets = new Map(FILES.map(([path, digest, optional]) => [path, { digest, optional }]));
+const buildUrl = (version, path) => path === '/' ? path : `/b/${version}${path}`;
 /** The server has a newer build than this worker keeps: files go to the network. */
 let newerBuild = false;
 
@@ -30,13 +33,50 @@ async function fetchAnswered(request) {
   throw new TypeError('no answer');
 }
 
+async function installBuild() {
+  const cache = await caches.open(CACHE);
+  const previous = [];
+  for (const name of await caches.keys()) {
+    const version = /^cs-([a-f0-9]{12})$/.exec(name)?.[1];
+    if (!version || version === VERSION) continue;
+    const oldCache = await caches.open(name);
+    const manifest = await oldCache.match(CACHE_MANIFEST);
+    if (manifest) {
+      const entries = await manifest.json().catch(() => null);
+      if (Array.isArray(entries)) previous.push({ version, cache: oldCache, assets: new Map(entries) });
+    }
+  }
+  let next = 0;
+  const workers = Array.from({ length: Math.min(FILES.length, 16) }, async () => {
+    while (next < FILES.length) {
+      const [path, digest, optional] = FILES[next++];
+      const url = buildUrl(VERSION, path);
+      let response;
+      for (const old of previous) {
+        if (!digest || old.assets.get(path) !== digest) continue;
+        const hit = await old.cache.match(buildUrl(old.version, path));
+        if (!hit) continue;
+        // Reset the response URL so relative module imports resolve in this build.
+        response = new Response(hit.body, { headers: hit.headers });
+        break;
+      }
+      if (!response) {
+        if (optional) continue;
+        // The page may already have fetched this immutable URL before the worker installed.
+        response = await fetchAnswered(new Request(url, { cache: digest ? 'default' : 'reload' }));
+        if (!response.ok) throw new Error(url);
+      }
+      await cache.put(url, response);
+    }
+  });
+  const results = await Promise.allSettled(workers);
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
+  await cache.put(CACHE_MANIFEST, new Response(JSON.stringify(FILES)));
+  await self.skipWaiting();
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches
-      .open(CACHE)
-      .then((cache) => cache.addAll(FILES))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil(installBuild());
 });
 
 self.addEventListener('activate', (event) => {
@@ -77,8 +117,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   if (newerBuild) {
-    event.respondWith(fetchAnswered(request).catch(() => caches.match(request, { cacheName: CACHE, ignoreSearch: true }).then((r) => r || Response.error())));
+    event.respondWith(
+      fetchAnswered(request)
+        .then(async (response) => response.ok ? response : (await caches.match(request, { cacheName: CACHE, ignoreSearch: true })) || response)
+        .catch(() => caches.match(request, { cacheName: CACHE, ignoreSearch: true }).then((r) => r || Response.error())),
+    );
     return;
   }
-  event.respondWith(caches.match(request, { cacheName: CACHE, ignoreSearch: true }).then((hit) => hit || fetchAnswered(request)));
+  // Some images and fonts are referenced by root-relative URLs in editor code.
+  const buildPrefix = `/b/${VERSION}`;
+  const versioned = url.pathname.startsWith(`${buildPrefix}/`);
+  const path = versioned ? url.pathname.slice(buildPrefix.length) : url.pathname;
+  const asset = assets.get(path);
+  const cacheKey = asset?.digest ? buildUrl(VERSION, path) : request;
+  event.respondWith((async () => {
+    const hit = await caches.match(cacheKey, { cacheName: CACHE, ignoreSearch: true });
+    if (hit) return hit;
+    if (!asset?.optional || request.headers.has('Range')) return fetchAnswered(request);
+    const response = await fetchAnswered(new Request(new URL(cacheKey, url)));
+    if (response.ok) {
+      const copy = response.clone();
+      event.waitUntil(caches.open(CACHE).then((cache) => cache.put(cacheKey, copy)).catch(() => undefined));
+    }
+    return response;
+  })());
 });

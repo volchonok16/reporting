@@ -73,6 +73,27 @@ function generateGanttSVG(layoutData, themeColors) {
     const rowFill = isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.028)';
     const drawBarRadius = Math.min(safeBarRadius, 4);
 
+    const nameLineHeight = 15;
+    function wrappedLabel(parent, lines, x, top, opts) {
+        const text = document.createElementNS(svgNS, 'text');
+        text.setAttribute('x', String(x));
+        text.setAttribute('fill', opts.fill);
+        text.setAttribute('text-anchor', 'end');
+        text.setAttribute('font-size', opts.fontSize);
+        text.setAttribute('font-weight', opts.fontWeight);
+        if (opts.label) text.setAttribute('data-label', opts.label);
+        lines.forEach((line, i) => {
+            const span = document.createElementNS(svgNS, 'tspan');
+            span.setAttribute('x', String(x));
+            span.setAttribute('y', String(top + i * nameLineHeight));
+            span.textContent = line;
+            text.appendChild(span);
+        });
+        if (opts.sourceLine && typeof setDiagramSourceLine === 'function') setDiagramSourceLine(text, opts.sourceLine);
+        parent.appendChild(text);
+        return text;
+    }
+
     const sectionColors = {};
     sections.forEach((section, index) => {
         sectionColors[section.name] = theme.length > 0 ? theme[index % theme.length] : primaryColor;
@@ -157,15 +178,11 @@ function generateGanttSVG(layoutData, themeColors) {
             rule.setAttribute("opacity", "0.28");
             rowsGroup.appendChild(rule);
 
-            const hdrText = document.createElementNS(svgNS, "text");
-            hdrText.setAttribute("x", safeLeftMargin - 12);
-            hdrText.setAttribute("y", task.rowY + hdrH / 2 + 4);
-            hdrText.setAttribute("fill", textColor);
-            hdrText.setAttribute("text-anchor", "end");
-            hdrText.setAttribute("font-size", "12px");
-            hdrText.setAttribute("font-weight", "700");
-            hdrText.textContent = task.name;
-            rowsGroup.appendChild(hdrText);
+            const headerLines = (task.nameLines && task.nameLines.length) ? task.nameLines : [task.name];
+            const headerTop = task.rowY + (hdrH - headerLines.length * nameLineHeight) / 2 + 12;
+            wrappedLabel(rowsGroup, headerLines, safeLeftMargin - 12, headerTop, {
+                fill: textColor, fontSize: '12px', fontWeight: '700'
+            });
             return;
         }
         // Дорожки задач без заливки — хватает цвета названия и полосы.
@@ -183,29 +200,24 @@ function generateGanttSVG(layoutData, themeColors) {
         }
 
         const color = sectionColors[task.sectionName] || primaryColor;
-        const taskRowHeight = task.rowHeight || safeRowHeight;
-        const barY = task.rowY + (taskRowHeight - safeBarHeight) / 2;
+        const nameBlock = task.nameBlock || task.rowHeight || safeRowHeight;
+        const barY = task.rowY + (nameBlock - safeBarHeight) / 2;
 
-        // Название задачи — цвет раздела (как полоса)
-        const nameText = document.createElementNS(svgNS, "text");
-        nameText.setAttribute("x", safeLeftMargin - 10);
-        nameText.setAttribute("y", task.rowY + taskRowHeight / 2 + (task.assignee ? -2 : 4));
-        // The section's colour, darkened until it reads on the panel (pastel names were faint).
-        nameText.setAttribute("fill", readableTextColor(color, bgColor));
-        nameText.setAttribute("text-anchor", "end");
-        nameText.setAttribute("font-size", "12px");
-        nameText.setAttribute("font-weight", "600");
-        nameText.textContent = task.name;
-        nameText.setAttribute('data-label', task.name);
-        if (typeof setDiagramSourceLine === 'function') {
-            setDiagramSourceLine(nameText, task.sourceLine || task.line);
-        }
-        taskGroup.appendChild(nameText);
+        // Название задачи — цвет раздела (как полоса), длинное переносится в колонке
+        const taskLines = (task.nameLines && task.nameLines.length) ? task.nameLines : [task.name];
+        const nameTop = task.rowY + (nameBlock - taskLines.length * nameLineHeight) / 2 + 12;
+        wrappedLabel(taskGroup, taskLines, safeLeftMargin - 10, nameTop, {
+            fill: readableTextColor(color, bgColor),
+            fontSize: '12px',
+            fontWeight: '600',
+            label: task.name,
+            sourceLine: task.sourceLine || task.line
+        });
 
         if (task.assignee) {
             const who = document.createElementNS(svgNS, "text");
             who.setAttribute("x", safeLeftMargin - 10);
-            who.setAttribute("y", task.rowY + taskRowHeight / 2 + 12);
+            who.setAttribute("y", task.rowY + nameBlock + 11);
             who.setAttribute("fill", readableTextColor(color, bgColor));
             who.setAttribute("text-anchor", "end");
             who.setAttribute("font-size", "10px");
@@ -217,7 +229,7 @@ function generateGanttSVG(layoutData, themeColors) {
         if (task.isMilestone) {
             // Веха — короткая вертикальная риска (не ромб)
             const cx = task.x;
-            const cy = task.rowY + taskRowHeight / 2;
+            const cy = task.rowY + nameBlock / 2;
             const tick = document.createElementNS(svgNS, "rect");
             tick.setAttribute("x", cx - 2);
             tick.setAttribute("y", cy - 9);
@@ -287,14 +299,14 @@ function generateGanttSVG(layoutData, themeColors) {
                 const durText = document.createElementNS(svgNS, "text");
                 if (barW >= 36) {
                     durText.setAttribute("x", task.x + barW / 2);
-                    durText.setAttribute("y", task.rowY + taskRowHeight / 2);
+                    durText.setAttribute("y", task.rowY + nameBlock / 2);
                     durText.setAttribute("dominant-baseline", "central");
                     durText.setAttribute("text-anchor", "middle");
                     durText.setAttribute("fill", getContrastColor(color));
                     durText.setAttribute("font-weight", "bold");
                 } else {
                     durText.setAttribute("x", task.x + barW + 4);
-                    durText.setAttribute("y", task.rowY + taskRowHeight / 2);
+                    durText.setAttribute("y", task.rowY + nameBlock / 2);
                     durText.setAttribute("dominant-baseline", "central");
                     durText.setAttribute("fill", readableTextColor(color, bgColor));
                 }

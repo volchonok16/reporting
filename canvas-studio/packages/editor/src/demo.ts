@@ -39,6 +39,7 @@ export function buildDemo(editor: Editor): void {
 function note(tx: Transaction, parent: NodeId, x: number, y: number, title: string, lines: readonly string[], width = 360): NodeId {
   const frame = tx.create('FRAME', parent, {
     name: title,
+    tutorialNote: true,
     x,
     y,
     width,

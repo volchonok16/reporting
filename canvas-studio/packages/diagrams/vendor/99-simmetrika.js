@@ -21,6 +21,7 @@
         var prevFont = root.style.getPropertyValue('--diagram-font');
         body.classList.toggle('dark', !!opts.dark);
         root.style.setProperty('--diagram-font', fontStack(opts.font));
+        window.diagramColumnSpacing = opts.spacing || {};
         if (opts.spacing) window.treeSpacingScales = normalizeTreeSpacingScales(opts.spacing);
         // Read as globals by parts of the engine (the soft palette, spacing, manual layout).
         window.currentTheme = opts.theme;
@@ -72,6 +73,8 @@
         highlight: function (text, layout) {
             return highlightSyntax(String(text || ''), layout === 'horizontal' || layout === 'classic' ? 'radial' : layout);
         },
+        /** The same parsed tree used by the map layouts. */
+        parseMap: function (text) { return parseTree(text); },
         /** The example text of a layout. */
         example: function (layout, direction) {
             if (layout === 'horizontal') return direction === 'tb' ? (demos.horizontalVertical || demos.horizontal) : demos.horizontal;
@@ -111,10 +114,18 @@
         spacing: {
             layouts: TREE_SPACING_LAYOUTS.slice(),
             presets: TREE_SPACING_PRESETS,
-            min: function (layout) { return layout === 'radial' ? RADIAL_SPACING_MIN : TREE_SPACING_MIN; },
+            columns: COLUMN_SPACING_LAYOUTS.slice(),
+            columnPresets: COLUMN_SPACING_PRESETS,
+            columnMax: COLUMN_SPACING_MAX,
+            min: function (layout) {
+                if (isColumnSpacingLayout(layout)) return COLUMN_SPACING_MIN;
+                return layout === 'radial' ? RADIAL_SPACING_MIN : TREE_SPACING_MIN;
+            },
             max: TREE_SPACING_MAX,
             defaults: function () { return createDefaultTreeSpacingScales(); },
-            clamp: function (v) { return clampTreeSpacingScale(v); }
+            clamp: function (v, layout) {
+                return isColumnSpacingLayout(layout) ? clampColumnSpacingScale(v) : clampTreeSpacingScale(v);
+            }
         },
         manual: {
             supports: function (layout) { return typeof supportsManualLayout === 'function' ? !!supportsManualLayout(layout) : false; },

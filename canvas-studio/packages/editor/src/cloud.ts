@@ -4,11 +4,11 @@
 // the static dev server or a plain file host — `probe` reports it and the app
 // keeps working with files in the browser, as before.
 
-import { brand, locale, tr } from '#core';
+import { brand, locale, tr, type AccountNotification } from '#core';
 import type { FileMeta, ProjectMeta, Role, StoredFile } from './storage.ts';
 import { localProjects, storage } from './storage.ts';
 import { adoptAccountPrefs, forgetAccountPrefs } from './prefs.ts';
-import { offline, rememberedUser, rememberUser } from './offline.ts';
+import { offline, offlineOpKey, rememberedUser, rememberUser } from './offline.ts';
 import type { LibraryPayload } from './library.ts';
 import { publicOrigin } from './mac-bridge.ts';
 
@@ -344,6 +344,42 @@ export const approvals = {
   withdraw: (id: string, nodeId: string) => request<ApprovalChange>('DELETE', approvalsPath(id, `/${encodeURIComponent(nodeId)}`), undefined, linkHeaders(id)),
 };
 
+// ---------- file review (a whole mockup or presentation) ----------
+
+export type FileReviewStatus = 'REVIEW' | 'APPROVED' | 'CHANGES';
+
+export interface FileReviewEventInfo {
+  status: FileReviewStatus | 'WITHDRAWN';
+  by: string;
+  at: number;
+  note?: string;
+  reviewer?: string;
+  version?: string;
+}
+
+/** The file's approval round. `status` null — nothing in flight, the history may still be there. */
+export interface FileReviewInfo {
+  status: FileReviewStatus | null;
+  by: Person | null;
+  reviewer: Person | null;
+  at: number;
+  note?: string;
+  approvedAt?: number;
+  version?: string;
+  history: FileReviewEventInfo[];
+}
+
+export type FileReviewResult = { review: FileReviewInfo; mailFailed?: true };
+
+const fileReviewPath = (id: string, rest = '') => `/api/files/${encodeURIComponent(id)}/file-review${rest}`;
+
+export const fileReview = {
+  get: async (id: string) => (await request<{ review: FileReviewInfo | null }>('GET', fileReviewPath(id), undefined, linkHeaders(id))).review,
+  ask: (id: string, input: { reviewer: string; note: string }) => request<FileReviewResult>('POST', fileReviewPath(id), input, linkHeaders(id)),
+  answer: (id: string, verdict: 'approved' | 'changes', note: string) => request<FileReviewResult>('POST', fileReviewPath(id, '/verdict'), { verdict, note }, linkHeaders(id)),
+  withdraw: (id: string) => request<FileReviewResult>('DELETE', fileReviewPath(id), undefined, linkHeaders(id)),
+};
+
 export const comments = {
   list: async (id: string) => (await request<{ threads: CommentThread[] }>('GET', threadsPath(id), undefined, linkHeaders(id))).threads,
   create: (id: string, place: CommentPlace, text: string, mentions: string[] = []) => request<ThreadChange>('POST', threadsPath(id), { ...place, text, mentions }, linkHeaders(id)),
@@ -424,8 +460,22 @@ export const directory = {
   search: (q: string) => request<{ people: { name: string; email: string; avatar?: string }[] }>('GET', `/api/directory?q=${encodeURIComponent(q)}`),
 };
 
+export interface AccessEvent {
+  at: number;
+  actor: string;
+  kind: 'link' | 'member' | 'invite' | 'restricted' | 'owner' | 'test';
+  credentialChanged?: true;
+  target: string | null;
+  before: unknown;
+  after: unknown;
+}
+
+export const currentFileAccess = (id: string, link: string | null) =>
+  request<{ role: Role; version: number }>('GET', `/api/files/${encodeURIComponent(id)}/access`, undefined, link ? { 'X-CS-Link': link } : {});
+
 /** Sharing a server file (the "Share" dialog). */
 export const sharing = {
+  audit: async (id: string) => (await request<{ events: AccessEvent[] }>('GET', `/api/files/${encodeURIComponent(id)}/share/audit`, undefined, linkHeaders(id))).events,
   get: (id: string) => request<ShareInfo>('GET', `/api/files/${encodeURIComponent(id)}/share`, undefined, linkHeaders(id)),
   setLink: (id: string, patch: { mode?: LinkMode; teamId?: string; role?: GrantRole; password?: string | null; expiresInDays?: 1 | 7 | 30 | null; reset?: boolean; guests?: boolean }) =>
     request<ShareInfo>('PUT', `/api/files/${encodeURIComponent(id)}/share/link`, patch, linkHeaders(id)),
@@ -481,7 +531,33 @@ export const teams = {
 
 export type Probe = { state: 'signed-in'; user: CloudUser; offline?: boolean } | { state: 'signed-out' } | { state: 'no-server' };
 
+export interface AccountSession {
+  id: string;
+  current: boolean;
+  createdAt: number;
+  expiresAt: number;
+  browser?: string;
+  platform?: string;
+  ip?: string;
+  legacy?: boolean;
+}
+
 export const cloud = {
+  async notifications(): Promise<AccountNotification[]> {
+    return (await request<{ items: AccountNotification[] }>('GET', '/api/me/notifications')).items;
+  },
+  async readNotifications(ids: string[]): Promise<void> {
+    await request('PATCH', '/api/me/notifications', { ids });
+  },
+  async sessions(): Promise<AccountSession[]> {
+    return (await request<{ sessions: AccountSession[] }>('GET', '/api/auth/sessions')).sessions;
+  },
+  async endOtherSessions(): Promise<void> {
+    await request('DELETE', '/api/auth/sessions');
+  },
+  async endSession(id: string): Promise<void> {
+    await request('DELETE', `/api/auth/sessions/${encodeURIComponent(id)}`);
+  },
   /** Is there a server, and are we signed in? */
   async probe(): Promise<Probe> {
     try {
@@ -528,8 +604,8 @@ export const cloud = {
   async deleteAccount(password: string): Promise<void> {
     await request('DELETE', '/api/me', { password });
   },
-  async login(email: string, password: string): Promise<CloudUser> {
-    return withAccountPrefs((await request<{ user: CloudUser }>('POST', '/api/auth/login', { email, password })).user);
+  async login(email: string, password: string, secondFactor?: string): Promise<CloudUser> {
+    return withAccountPrefs((await request<{ user: CloudUser }>('POST', '/api/auth/login', { email, password, secondFactor })).user);
   },
   /** Вход через SSO reporting (короткий токен → cookie-сессия Симметрики). */
   async loginWithReportingSso(token: string): Promise<CloudUser> {
@@ -539,9 +615,14 @@ export const cloud = {
   async forgotPassword(email: string): Promise<void> {
     await request('POST', '/api/auth/forgot', { email });
   },
-  async resetPassword(email: string, code: string, password: string): Promise<CloudUser> {
-    return withAccountPrefs((await request<{ user: CloudUser }>('POST', '/api/auth/reset', { email, code, password })).user);
+  async resetPassword(email: string, code: string, password: string): Promise<CloudUser | null> {
+    const result = await request<{ user: CloudUser } | { requiresLogin: true }>('POST', '/api/auth/reset', { email, code, password });
+    return 'user' in result ? withAccountPrefs(result.user) : null;
   },
+  secondFactorStatus: () => request<{ enabled: boolean }>('GET', '/api/me/second-factor'),
+  sendSecondFactorCode: (enable: boolean) => request('POST', enable ? '/api/me/second-factor/setup' : '/api/me/second-factor/disable-code', {}),
+  confirmSecondFactor: (code: string) => request('POST', '/api/me/second-factor/confirm', { code }),
+  disableSecondFactor: (code: string) => request('DELETE', '/api/me/second-factor', { code }),
   async logout(): Promise<void> {
     await request('POST', '/api/auth/logout', {});
     forgetAccountPrefs();
@@ -616,6 +697,21 @@ function viewKey(id: string): string {
   return `cs.cloud.view.${id}`;
 }
 
+// A stalled IndexedDB transaction must not keep the server copy behind the loading screen.
+async function readOfflineCopy(id: string, userId: string, verifyAccess = false) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      verifyAccess ? offline.accessibleCopy(id, userId) : offline.get(id, userId, true),
+      new Promise<undefined>((resolve) => { timer = setTimeout(resolve, 3000); }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class CloudBackend implements FileBackend {
   readonly kind = 'cloud';
   readonly lastFileKey: string;
@@ -650,18 +746,34 @@ export class CloudBackend implements FileBackend {
         view = {};
       }
       // A copy for working without a network; changes not confirmed earlier are kept and sent now.
-      const kept = this.user ? await offline.get(id, this.user.id) : null;
-      if (this.user) void offline.put({ id, userId: this.user.id, name: data.file.name, snapshot: data.snapshot, version: data.file.version, role: data.role, savedAt: Date.now(), pending: kept?.pending ?? [] });
-      return { id, name: data.file.name, snapshot: data.snapshot, savedAt: data.file.updatedAt, role: data.role, signedIn: data.signedIn, ...(data.branch ? { branch: data.branch } : {}), ...(data.file.ownerName ? { ownerName: data.file.ownerName } : {}), ...(kept?.pending.length ? { pending: kept.pending } : {}), ...view };
+      const kept = this.user ? await readOfflineCopy(id, this.user.id) : null;
+      const mayEdit = data.role === 'owner' || data.role === 'editor';
+      const pending = mayEdit ? kept?.pending ?? [] : [];
+      const localCopyUnavailable = kept === undefined;
+      if (this.user && !localCopyUnavailable) {
+        const userId = this.user.id;
+        const copy = { id, userId, name: data.file.name, snapshot: pending.length && kept ? kept.snapshot : data.snapshot, version: data.file.version, role: data.role, savedAt: Date.now(), pending: [] };
+        if (!mayEdit && kept?.pending.length) {
+          void Promise.resolve().then(() => offline.keepRecovery(userId, kept.name, offline.recoverySnapshot(kept))).then((saved) => {
+            if (saved) return offline.update(id, userId, copy, copy, kept.pending.map(offlineOpKey)).then((written) => {
+              if (written) offline.allow(id, userId);
+            });
+          }).catch(() => undefined);
+        } else void offline.update(id, userId, copy, copy).then((written) => {
+          if (written) offline.allow(id, userId);
+        });
+      }
+      return { id, name: data.file.name, snapshot: data.snapshot, savedAt: data.file.updatedAt, role: data.role, signedIn: data.signedIn, ...(data.branch ? { branch: data.branch } : {}), ...(data.file.ownerName ? { ownerName: data.file.ownerName } : {}), ...(pending.length ? { pending } : {}), ...(localCopyUnavailable && mayEdit ? { localCopyUnavailable: true } : {}), ...view };
     } catch (error) {
-      if (error instanceof CloudError && error.status === 404) {
-        // Deleted or access closed: the copy here goes too.
-        void offline.remove(id);
-        return undefined;
+      if (error instanceof CloudError && [401, 403, 404, 410].includes(error.status)) {
+        // An inaccessible file cannot be reopened offline. Preserve any unsent work separately.
+        if (this.user) void offline.revoke(id, this.user.id);
+        if (error.status === 404) return undefined;
+        throw error;
       }
       // No network: the copy from the last time.
       if (error instanceof CloudError && error.status === 0 && this.user) {
-        const kept = await offline.get(id, this.user.id);
+        const kept = await readOfflineCopy(id, this.user.id, true);
         if (kept) {
           this.versions.set(id, kept.version);
           return { id, name: kept.name, snapshot: kept.snapshot, savedAt: kept.savedAt, role: kept.role, signedIn: true, offline: true, ...(kept.pending.length ? { pending: kept.pending } : {}) };
@@ -702,7 +814,7 @@ export class CloudBackend implements FileBackend {
   async remove(id: string): Promise<void> {
     await request('DELETE', `/api/files/${encodeURIComponent(id)}`);
     this.versions.delete(id);
-    void offline.remove(id);
+    void offline.remove(id, this.user?.id);
     try {
       localStorage.removeItem(viewKey(id));
     } catch {

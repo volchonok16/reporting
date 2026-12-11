@@ -71,6 +71,23 @@ function mark(text: string, query: string): (string | HTMLElement)[] {
   return text.split(re).map((part, i) => (i % 2 ? h('mark', {}, part) : part));
 }
 
+/** Give shortcuts and interface labels a consistent appearance across the articles. */
+function articleText(text: string, query: string): (string | HTMLElement)[] {
+  const tokens = /(«[^»\n]+»|“[^”\n]+”|\b(?:Mod|Ctrl|Cmd|Shift|Alt|Option)(?:[ \t]*\+[ \t]*(?:Mod|Ctrl|Cmd|Shift|Alt|Option|\w+|[\\/\[\].,-]))+|\bF\d{1,2}\b)/g;
+  return text.split(tokens).flatMap((part, i) => {
+    const content = mark(keys(part), query);
+    if (i % 2 === 0) return content;
+    return [part.startsWith('«') || part.startsWith('“') ? h('strong', { class: 'help-ui-label' }, ...content) : h('kbd', { class: 'help-inline-key' }, ...content)];
+  });
+}
+
+function listItem(text: string, query: string): HTMLElement {
+  const label = /^(.{1,48}?) — (.+)$/u.exec(text);
+  return label
+    ? h('li', {}, h('strong', {}, ...articleText(label[1]!, query)), ' — ', ...articleText(label[2]!, query))
+    : h('li', {}, ...articleText(text, query));
+}
+
 /** Where the help is the list or the article (as in the styles). */
 const PHONE = '(max-width: 640px)';
 
@@ -80,12 +97,12 @@ export class HelpDialog {
   private readonly nav: HTMLElement;
   private readonly content: HTMLElement;
   private readonly search: HTMLInputElement;
-  private readonly commands: readonly Command[];
+  private readonly onShortcuts: (() => void) | undefined;
   private current: string;
   private readonly dialog: HTMLElement;
 
-  constructor(options: { commands: readonly Command[]; onExample: () => void; article?: string }) {
-    this.commands = options.commands;
+  constructor(options: { onExample: () => void; onShortcuts?: () => void; article?: string }) {
+    this.onShortcuts = options.onShortcuts;
     this.current = options.article && this.list.some((a) => a.id === options.article) ? options.article : this.list[0]!.id;
     this.search = h('input', { class: 'help-search', type: 'search', placeholder: tr('Поиск по справке: например, «тёмная тема» или «обрезать картинку»'), 'aria-label': tr('Поиск по справке'), spellcheck: 'false' });
     this.search.addEventListener('input', () => {
@@ -101,11 +118,12 @@ export class HelpDialog {
     this.nav = h('nav', { class: 'help-nav', 'aria-label': tr('Разделы справки') });
     this.content = h('article', { class: 'help-content' });
     const close = h('button', { class: 'icon-button', type: 'button', title: tr('Закрыть (Esc)'), 'aria-label': tr('Закрыть'), onclick: () => this.close() }, icon('close'));
+    const shortcuts = h('button', { class: 'text-button help-shortcut-action', type: 'button', hidden: options.onShortcuts ? undefined : '', onclick: () => this.open('shortcuts') }, tr('Сочетания клавиш'));
     const example = h('button', { class: 'text-button', type: 'button', onclick: () => { this.close(); options.onExample(); } }, tr('Открыть пример'));
     const dialog = (this.dialog = h(
       'div',
       { class: 'dialog help-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Справка') },
-      h('header', { class: 'dialog-header help-header' }, h('h2', {}, tr('Справка')), h('label', { class: 'help-search-wrap' }, icon('search', 14), this.search), example, close),
+      h('header', { class: 'dialog-header help-header' }, h('h2', {}, icon('helpBook', 20), tr('Справка')), h('label', { class: 'help-search-wrap' }, icon('search', 14), this.search), shortcuts, example, close),
       h('div', { class: 'help-body' }, this.nav, this.content),
     ));
     this.overlay = h('div', { class: 'dialog-overlay' }, dialog);
@@ -160,6 +178,11 @@ export class HelpDialog {
   }
 
   open(id: string): void {
+    if (id === 'shortcuts' && this.onShortcuts) {
+      this.close();
+      this.onShortcuts();
+      return;
+    }
     const a = this.list.find((x) => x.id === id);
     if (!a) return;
     this.current = id;
@@ -171,13 +194,12 @@ export class HelpDialog {
     const q = this.search.value.trim();
     const back = h('button', { class: 'help-back', type: 'button', onclick: () => this.dialog.classList.remove('reading') }, icon('chevronLeft', 14), q ? tr('Результаты поиска') : tr('Все разделы'));
     this.content.append(back, h('div', { class: 'help-crumb' }, a.section), h('h3', {}, a.title));
-    for (const b of a.blocks) {
-      if ('p' in b) this.content.append(h('p', {}, ...mark(keys(b.p), q)));
-      else if ('h' in b) this.content.append(h('h4', {}, keys(b.h)));
-      else if ('tip' in b) this.content.append(h('p', { class: 'help-tip' }, h('strong', {}, tr('Совет. ')), ...mark(keys(b.tip), q)));
-      else if ('list' in b) this.content.append(h('ul', {}, ...b.list.map((l) => h('li', {}, ...mark(keys(l), q)))));
-      else if ('steps' in b) this.content.append(h('ol', { class: 'help-steps' }, ...b.steps.map((l) => h('li', {}, ...mark(keys(l), q)))));
-      else if ('shortcuts' in b) this.content.append(this.shortcutTable());
+    for (const [index, b] of a.blocks.entries()) {
+      if ('p' in b) this.content.append(h('p', { class: index === 0 ? 'help-lead' : undefined }, ...articleText(b.p, q)));
+      else if ('h' in b) this.content.append(h('h4', { class: 'help-article-heading' }, ...articleText(b.h, q)));
+      else if ('tip' in b) this.content.append(h('aside', { class: 'help-tip help-callout' }, icon('help', 16), h('div', {}, h('strong', {}, tr('Совет. ')), ...articleText(b.tip, q))));
+      else if ('list' in b) this.content.append(h('ul', { class: 'help-points' }, ...b.list.map((l) => listItem(l, q))));
+      else if ('steps' in b) this.content.append(h('ol', { class: 'help-steps' }, ...b.steps.map((l) => listItem(l, q))));
       else if ('html' in b) {
         const box = h('div', { class: 'help-html dg-reference' });
         box.innerHTML = b.html;
@@ -192,21 +214,62 @@ export class HelpDialog {
     }
     this.content.scrollTop = 0;
   }
+}
 
-  /** Every command with a shortcut, by menu group. */
-  private shortcutTable(): HTMLElement {
-    const wrap = h('div', { class: 'help-shortcuts' });
-    const groups = new Map<string, Command[]>();
-    for (const c of this.commands) {
-      if (!c.keys?.length) continue;
-      groups.set(c.group, [...(groups.get(c.group) ?? []), c]);
-    }
-    for (const [group, list] of groups) {
-      wrap.append(h('h4', {}, group));
-      const dl = h('dl', { class: 'help-keys' });
-      for (const c of list) dl.append(h('dt', {}, ...c.keys!.flatMap((k, i) => (i ? [' ', h('kbd', {}, formatShortcut(k))] : [h('kbd', {}, formatShortcut(k))]))), h('dd', {}, c.label));
-      wrap.append(dl);
-    }
-    return wrap;
+function shortcutGroups(commands: readonly Command[]): { navigation: HTMLElement; content: HTMLElement } {
+  const content = h('div', { class: 'help-shortcuts' });
+  const groupLabel = tr('Разделы сочетаний клавиш');
+  const navigation = h('nav', { class: 'shortcut-groups', 'aria-label': groupLabel });
+  const groups = new Map<string, Command[]>();
+  for (const command of commands) {
+    if (!command.keys?.length) continue;
+    const list = groups.get(command.group) ?? [];
+    list.push(command);
+    groups.set(command.group, list);
   }
+  const show = (selected: HTMLButtonElement, list: Command[]) => {
+    for (const button of navigation.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button === selected));
+    const columns: HTMLDListElement[] = [];
+    for (let start = 0; start < list.length; start += 8) {
+      const keys = h('dl', { class: 'help-keys' });
+      for (const command of list.slice(start, start + 8)) {
+        keys.append(h('dt', {}, ...command.keys!.flatMap((key, i) => (i ? [' ', h('kbd', {}, formatShortcut(key))] : [h('kbd', {}, formatShortcut(key))]))),
+          h('dd', {}, command.label));
+      }
+      columns.push(keys);
+    }
+    content.replaceChildren(...columns);
+    content.closest('.shortcut-dock')?.scrollTo({ top: 0 });
+  };
+  for (const [group, list] of groups) {
+    const button = h('button', { class: 'text-button', type: 'button', 'aria-pressed': 'false', onclick: () => show(button, list) }, group);
+    navigation.append(button);
+    if (navigation.childElementCount === 1) show(button, list);
+  }
+  return { navigation, content };
+}
+
+export function toggleShortcutDock(root: HTMLElement, commands: readonly Command[], trigger?: HTMLElement): void {
+  const existing = root.querySelector('.shortcut-dock');
+  if (existing) {
+    existing.remove();
+    trigger?.focus();
+    return;
+  }
+  const label = tr('Сочетания клавиш');
+  const close = h('button', { class: 'icon-button', type: 'button', 'aria-label': tr('Закрыть'), onclick: () => {
+    dock.remove();
+    trigger?.focus();
+  } }, icon('close', 14));
+  const { navigation, content } = shortcutGroups(commands);
+  const dock = h('section', { class: 'shortcut-dock', 'aria-label': label },
+    h('div', { class: 'shortcut-toolbar' }, h('header', {}, h('strong', {}, label), close), navigation), content);
+  dock.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close.click();
+    }
+  });
+  root.append(dock);
+  close.focus();
 }

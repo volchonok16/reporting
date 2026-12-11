@@ -21,7 +21,6 @@ import type { PrototypeDevice } from '#core';
 import { deviceInsets, drawDevice, drawDeviceOverlay, screenRadius } from './devices.ts';
 import { formatValue, type ExprValue } from '#components';
 import { readVariable } from './vars.ts';
-import { a11yItems, flatItems, spoken, type A11yItem } from './a11y.ts';
 import { applySmartAnimate, planFromSnapshot, planSmartAnimate, snapshotLayers, type SmartPlan } from './smart.ts';
 
 export type ScaleMode = 'fit' | 'actual' | 'width';
@@ -36,6 +35,7 @@ export interface PlayerOptions {
   onClose?: () => void;
   /** The file is on the server: the bar gets «Комментарии» (C) — pins on the screens, a click drops a new one. */
   comments?: boolean;
+  openOnPhone?: (screen: NodeId) => void;
   /**
    * Testing on people: no bar, no hints where to press, no keys that skip screens — the respondent finds
    * the way only through the prototype itself.
@@ -68,16 +68,14 @@ const DRAG_SLOP = 5;
 interface Prefs {
   scale: ScaleMode;
   hotspots: boolean;
-  /** Screen reader mode (step 8). */
-  reader: boolean;
 }
 
 function loadPrefs(): Prefs {
   try {
     const p = JSON.parse(localStorage.getItem(PREFS) ?? 'null') as Partial<Prefs> | null;
-    return { scale: p?.scale ?? 'fit', hotspots: p?.hotspots ?? true, reader: p?.reader ?? false };
+    return { scale: p?.scale ?? 'fit', hotspots: p?.hotspots ?? true };
   } catch {
-    return { scale: 'fit', hotspots: true, reader: false };
+    return { scale: 'fit', hotspots: true };
   }
 }
 
@@ -105,7 +103,7 @@ export class PrototypePlayer {
   private scene: SceneGraph;
   private scroll: ScrollState;
   private unsubscribe: () => void;
-  private readonly snapshot: string;
+  private snapshot: string;
   private readonly pageId: NodeId;
   private readonly measurer: TextMeasurer;
   private readonly renderer: Canvas2DRenderer;
@@ -159,18 +157,6 @@ export class PrototypePlayer {
   /** After every interaction that ran (the screen or the overlays may have changed). */
   onChange?: () => void;
   private readonly bare: boolean;
-  /** Screen reader mode: hidden elements over the screen a screen reader reads and Tab walks (step 8). */
-  private readonly a11yLayer: HTMLElement;
-  /** What the reader says for the item in focus, shown under the screen for those who do not hear it. */
-  private readonly caption: HTMLElement;
-  /** Polite announcements: «Экран «Оплата»». */
-  private readonly live: HTMLElement;
-  private readonly readerButton: HTMLButtonElement;
-  /** What the hidden elements were built from, to rebuild only when it changes. */
-  private a11yKey = '';
-  /** Focus goes to the first item once the new screen is built (after a press from the keyboard). */
-  private focusFirst = false;
-
   constructor(options: PlayerOptions) {
     // A private copy: playing must not edit the file (and must not land in its undo history).
     this.snapshot = serialize(options.doc);
@@ -178,7 +164,7 @@ export class PrototypePlayer {
     this.measurer = options.measurer;
     this.onClose = options.onClose;
     this.bare = options.bare ?? false;
-    if (this.bare) this.prefs = { scale: 'fit', hotspots: false, reader: false };
+    if (this.bare) this.prefs = { scale: 'fit', hotspots: false };
     this.renderer = new Canvas2DRenderer(options.measurer);
     this.renderer.images.onLoad = () => this.request();
     this.doc = deserialize(this.snapshot);
@@ -214,23 +200,18 @@ export class PrototypePlayer {
     const hotspotLabel = h('label', { class: 'checkbox player-check', title: tr('Щелчок мимо подсвечивает, где можно нажать') }, hotspots, h('span', {}, tr('Подсказки')));
     const close = this.onClose ? button('close', tr('Закрыть (Esc)'), () => this.close()) : null;
     const debug = button('variable', tr('Отладка: переменные и журнал (D)'), () => this.toggleDebug());
-    this.readerButton = button('speaker', tr('Экранный диктор'), () => this.setReader(!this.prefs.reader));
     this.debugButton = debug;
     this.commentCount = h('span', { class: 'player-comment-count', hidden: true });
     this.commentButton = options.comments ? button('comment', tr('Комментарии (C)'), () => this.setCommentMode(!this.commenting)) : null;
     this.commentButton?.append(this.commentCount);
     this.commentButton?.setAttribute('aria-pressed', 'false');
-    const bar = h('header', { class: 'player-bar' }, this.flowSelect, prev, this.title, next, h('span', { class: 'player-spacer' }), this.backButton, restart, ...(this.commentButton ? [this.commentButton] : []), this.readerButton, debug, scale, hotspotLabel, ...(close ? [close] : []));
+    const phone = options.openOnPhone ? button('phone', tr('Открыть на телефоне'), () => options.openOnPhone?.(this.current)) : null;
+    const bar = h('header', { class: 'player-bar' }, this.flowSelect, prev, this.title, next, h('span', { class: 'player-spacer' }), this.backButton, restart, ...(phone ? [phone] : []), ...(this.commentButton ? [this.commentButton] : []), debug, scale, hotspotLabel, ...(close ? [close] : []));
     for (const el of [scale, this.flowSelect]) el.addEventListener('keydown', (e) => e.stopPropagation());
     bar.hidden = this.bare;
     this.debugPanel = h('aside', { class: 'player-debug', hidden: true, 'aria-label': tr('Отладка прототипа') });
     this.commentLayer = h('div', { class: 'comment-overlay player-comments' });
-    this.a11yLayer = h('div', { class: 'player-a11y', hidden: true });
-    this.caption = h('div', { class: 'player-caption', hidden: true, 'aria-hidden': 'true' });
-    this.live = h('div', { class: 'visually-hidden', role: 'status', 'aria-live': 'polite' });
-    this.el = h('div', { class: 'player', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Просмотр прототипа') }, bar, h('div', { class: 'player-body' }, h('div', { class: 'player-stage' }, this.canvas, this.a11yLayer, this.commentLayer, this.caption, this.live), this.debugPanel));
-    this.a11yLayer.addEventListener('focusin', (e) => this.onItemFocus(e.target as HTMLElement));
-    this.a11yLayer.addEventListener('focusout', () => queueMicrotask(() => !this.a11yLayer.contains(document.activeElement) && (this.caption.hidden = true)));
+    this.el = h('div', { class: 'player', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('Просмотр прототипа') }, bar, h('div', { class: 'player-body' }, h('div', { class: 'player-stage' }, this.canvas, this.commentLayer), this.debugPanel));
 
     this.canvas.addEventListener('pointerdown', (e) => this.onDown(e));
     this.canvas.addEventListener('pointermove', (e) => this.onMove(e));
@@ -245,7 +226,6 @@ export class PrototypePlayer {
     this.resize.observe(this.canvas);
     this.fillFlows();
     this.arrive();
-    this.setReader(this.prefs.reader, false);
   }
 
   /**
@@ -298,83 +278,14 @@ export class PrototypePlayer {
     this.el.remove();
   }
 
-  // ---------- screen reader mode (step 8) ----------
-
-  get readerMode(): boolean {
-    return this.prefs.reader;
-  }
-
-  /** Screen reader mode on or off (remembered): the screen becomes headings, texts, buttons and images in reading order. */
-  setReader(on: boolean, save = true): void {
-    this.prefs.reader = on;
-    if (save) this.savePrefs();
-    this.readerButton.classList.toggle('active', on);
-    this.readerButton.setAttribute('aria-pressed', String(on));
-    this.a11yLayer.hidden = !on;
-    this.caption.hidden = true;
-    this.a11yKey = '';
-    if (!on) this.a11yLayer.replaceChildren();
-    else this.focusFirst = true;
-    this.request();
-  }
-
-  /** The screen read now: the top overlay when one is open (it is modal), else the screen. */
-  private readScreens(): { screen: NodeId; box: Box }[] {
-    const open = this.overlayLayers().filter((o) => this.session.overlays.includes(o.overlay));
-    const top = open.at(-1);
-    return top ? [{ screen: top.overlay.screen, box: top.box }] : [{ screen: this.session.current, box: this.box }];
-  }
-
-  /** Builds the hidden elements again when what is read, or where it is, changed. */
-  private syncReader(): void {
-    if (!this.prefs.reader || this.anim) return;
-    const rect = (id: NodeId) => this.scene.bounds(id);
-    const parts = this.readScreens().map(({ screen, box }) => ({ screen, box, items: a11yItems(this.doc, screen, rect) }));
-    const place = (id: NodeId, screen: NodeId, box: Box) => {
-      const r = this.layerRect(id, screen, box);
-      return `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`;
-    };
-    const key = parts.map((p) => `${p.screen}|${flatItems(p.items).map((i) => `${i.id}:${i.kind}:${i.name}:${place(i.id, p.screen, p.box)}`).join(';')}`).join('#');
-    if (key === this.a11yKey) return;
-    this.a11yKey = key;
-    const focused = document.activeElement instanceof HTMLElement && this.a11yLayer.contains(document.activeElement) ? document.activeElement.dataset.id : undefined;
-    const build = (item: A11yItem, screen: NodeId, box: Box): HTMLElement => {
-      const r = this.layerRect(item.id, screen, box);
-      const style = { left: `${r.x}px`, top: `${r.y}px`, width: `${r.width}px`, height: `${r.height}px` };
-      const data = { id: item.id, say: spoken(item) };
-      switch (item.kind) {
-        case 'button':
-        case 'link': {
-          const el = h('button', { class: 'a11y-item', type: 'button', style, dataset: data, role: item.kind === 'link' ? 'link' : undefined }, item.name);
-          el.addEventListener('click', () => this.activate(item.id));
-          return el;
-        }
-        case 'heading':
-          return h('div', { class: 'a11y-item', role: 'heading', 'aria-level': String(item.level ?? 2), tabindex: -1, style, dataset: data }, item.name);
-        case 'image':
-          return h('div', { class: 'a11y-item', role: 'img', 'aria-label': item.unlabeled ? tr('Изображение без описания') : item.name, tabindex: -1, style, dataset: data });
-        case 'group':
-          return h('div', { class: 'a11y-group', role: 'group', 'aria-label': item.name || undefined, dataset: data }, ...(item.children ?? []).map((c) => build(c, screen, box)));
-        default:
-          return h('p', { class: 'a11y-item', tabindex: -1, style, dataset: data }, item.name);
-      }
-    };
-    const nodes = parts.map((p) => h('div', { role: 'region', 'aria-label': tr('Экран {0}', this.name(p.screen)) }, ...p.items.map((i) => build(i, p.screen, p.box))));
-    this.a11yLayer.replaceChildren(...nodes);
-    const again = focused ? this.a11yLayer.querySelector<HTMLElement>(`[data-id="${CSS.escape(focused)}"]`) : null;
-    if (again) again.focus({ preventScroll: true });
-    else if (this.focusFirst) this.moveReader(1, true);
-    this.focusFirst = false;
-  }
-
   /** Keeps Tab inside the viewer; true when it moved the focus itself. */
   private trapTab(e: KeyboardEvent): boolean {
-    const all = [...this.el.querySelectorAll<HTMLElement>('button:not([disabled]), select, input, textarea, [tabindex="0"]')].filter((el) => el.offsetParent !== null || el.closest('.player-a11y'));
+    const all = [...this.el.querySelectorAll<HTMLElement>('button:not([disabled]), select, input, textarea, [tabindex="0"]')].filter((el) => el.offsetParent !== null);
     if (all.length === 0) return false;
     const active = document.activeElement as HTMLElement | null;
     const at = active ? all.indexOf(active) : -1;
     let next: HTMLElement | null = null;
-    if (at < 0) next = (e.shiftKey ? all.at(-1) : (this.a11yLayer.querySelector<HTMLElement>('button') ?? all[0])) ?? null;
+    if (at < 0) next = (e.shiftKey ? all.at(-1) : all[0]) ?? null;
     else if (!e.shiftKey && at === all.length - 1) next = all[0]!;
     else if (e.shiftKey && at === 0) next = all.at(-1)!;
     if (!next) return false;
@@ -382,50 +293,6 @@ export class PrototypePlayer {
     e.stopPropagation();
     next.focus({ preventScroll: true });
     return true;
-  }
-
-  /** The items a reader goes through with ↑ ↓ (groups are read through their layers). */
-  private readerItems(): HTMLElement[] {
-    return [...this.a11yLayer.querySelectorAll<HTMLElement>('.a11y-item')];
-  }
-
-  /** ↓ / ↑ in screen reader mode: the next or previous item, as a reader's cursor moves. */
-  private moveReader(delta: number, fromStart = false): void {
-    const items = this.readerItems();
-    if (items.length === 0) {
-      this.say(tr('На экране нечего читать'));
-      return;
-    }
-    const at = fromStart ? -1 : items.indexOf(document.activeElement as HTMLElement);
-    const next = items[Math.max(0, Math.min(items.length - 1, at < 0 ? (delta > 0 ? 0 : items.length - 1) : at + delta))]!;
-    next.focus({ preventScroll: true });
-  }
-
-  private onItemFocus(el: HTMLElement): void {
-    const text = el.dataset.say;
-    if (!text) return;
-    this.caption.textContent = text;
-    this.caption.hidden = false;
-  }
-
-  /** Announces to a screen reader and shows it under the screen. */
-  private say(text: string): void {
-    this.live.textContent = text;
-    this.caption.textContent = text;
-    this.caption.hidden = !this.prefs.reader;
-  }
-
-  /** Enter or Space on a button: what a click on the layer does. */
-  private activate(id: NodeId): void {
-    if (this.busy() || !this.doc.store.isAlive(id)) return;
-    for (const trigger of ['ON_CLICK', 'MOUSE_DOWN', 'MOUSE_UP'] as const) {
-      const found = this.session.findReaction(id, trigger);
-      if (!found) continue;
-      this.focusFirst = true;
-      this.apply(this.session.run(found.reaction.actions, found.node), tr('{0} · с клавиатуры', this.name(found.node)));
-      return;
-    }
-    this.say(tr('Нажатие ничего не делает'));
   }
 
   // ---------- comments (step 8) ----------
@@ -535,6 +402,19 @@ export class PrototypePlayer {
     this.unsubscribe = this.doc.subscribe((changes) => this.scene.invalidate(changes));
     this.session = this.newSession(start);
     this.arrive();
+  }
+
+  refreshSnapshot(snapshot: string): void {
+    if (snapshot === this.snapshot) return;
+    const next = deserialize(snapshot);
+    const serialized = serialize(next);
+    if (serialized === this.snapshot) return;
+    if (!next.store.has(this.pageId)) return;
+    const start = isScreen(next, this.current) ? this.current : screens(next, this.pageId)[0];
+    if (!start) return;
+    this.snapshot = serialized;
+    this.reload(start);
+    this.fillFlows();
   }
 
   private startAt(start: NodeId): void {
@@ -912,7 +792,6 @@ export class PrototypePlayer {
     this.flash = null;
     const screen = this.session.current;
     this.updateChrome();
-    if (this.prefs.reader) this.live.textContent = tr('Экран {0}', this.name(screen));
     for (const { delay, reaction } of this.session.timeouts()) {
       this.timers.push(setTimeout(() => this.runReaction(screen, reaction), delay));
     }
@@ -1285,16 +1164,12 @@ export class PrototypePlayer {
     if (!this.el.isConnected) return;
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
-    // Tab stays inside the viewer (it is a modal window over the editor): from outside it goes to the screen's first button.
-    if (e.key === 'Tab' && this.trapTab(e)) return;
-    // Screen reader mode: Tab, Enter and Space on the items work as on any page.
-    if (this.prefs.reader && (e.key === 'Tab' || ((e.key === 'Enter' || e.key === ' ') && target?.closest('.player-a11y, .player-bar')))) return;
-    if (this.prefs.reader && !this.commenting && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.stopPropagation();
-      e.preventDefault();
-      this.moveReader(e.key === 'ArrowDown' ? 1 : -1);
+    // Tab stays inside the viewer (it is a modal window over the editor): from outside it goes to the first control.
+    if (e.key === 'Tab') {
+      this.trapTab(e);
       return;
     }
+    if ((e.key === 'Enter' || e.key === ' ') && target?.closest('button')) return;
     e.stopPropagation();
     // Esc already taken (a discussion closed): one step per press.
     if (e.key === 'Escape' && e.defaultPrevented) return;
@@ -1468,7 +1343,6 @@ export class PrototypePlayer {
       this.flash = null;
     }
     this.onDrawn?.();
-    this.syncReader();
     if (more) this.request();
     else if (this.renderer.animated.size > 0) {
       // A video or an animated GIF on the screen: about 30 frames a second.

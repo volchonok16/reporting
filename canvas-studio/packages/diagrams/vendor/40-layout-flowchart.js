@@ -22,7 +22,11 @@ function layoutFlowchart(data, options) {
     const padY = 16;
     const minW = 80;
     const minH = 40;
-    const gapSib = direction === 'tb' ? 56 : 44;
+    const columnScale = (typeof columnSpacingScale === 'function')
+        ? columnSpacingScale('flowchart', options.spacingScale)
+        : 1;
+    // Columns run across the page: siblings when the flow goes down, ranks when it goes right.
+    const gapSib = Math.max(16, (direction === 'tb' ? 56 : 44) * (direction === 'tb' ? columnScale : 1));
     const arrowClear = 15;
     const edgeLabelFs = 11;
     const edgeLabelMaxW = 128;
@@ -67,9 +71,10 @@ function layoutFlowchart(data, options) {
     const edgeWrap = edges.map((e) => wrapEdgeLabel(e.label || ''));
     const maxEdgeLabelH = edgeWrap.reduce((m, w) => Math.max(m, w.h || 0), 0);
     const hasEdgeLabels = maxEdgeLabelH > 0;
-    const gapRank = direction === 'tb'
+    const gapRankBase = direction === 'tb'
         ? (hasEdgeLabels ? Math.max(128, 72 + maxEdgeLabelH + edgeLabelPad * 2) : 80)
         : (hasEdgeLabels ? Math.max(140, 84 + maxEdgeLabelH + edgeLabelPad * 2) : 96);
+    const gapRank = direction === 'lr' ? Math.max(48, gapRankBase * columnScale) : gapRankBase;
 
     function measureLine(str) {
         if (typeof document !== 'undefined') {

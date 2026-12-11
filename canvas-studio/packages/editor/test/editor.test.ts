@@ -5,6 +5,7 @@ import { convertFrameToComponent } from '#components';
 import { ApproximateTextMeasurer } from '#layout';
 import { parseClipboard, pasteSubtree, toClipboard } from '../src/clipboard.ts';
 import { boardColorsOf } from '../src/board.ts';
+import { collectCjkFontChanges } from '../src/cjk-fonts.ts';
 import { Editor } from '../src/editor.ts';
 import { switchLayout } from '../src/keyboard.ts';
 import { fuzzyScore } from '../src/ui/command-palette.ts';
@@ -18,7 +19,31 @@ function setup() {
   return { doc, editor, page: editor.pageId };
 }
 
-test('a top-level frame is an artboard: a click takes the outermost layer inside it, then one level deeper; Mod selects directly (BUG-104)', () => {
+test('CJK font work queues edited text and text revealed by undo', () => {
+  const { doc, page } = setup();
+  const pending = new Set<NodeId>();
+  doc.subscribe((changes) => collectCjkFontChanges(doc, changes, pending));
+  const { frame, title, body } = doc.transact((tx) => {
+    const frame = tx.create('FRAME', page);
+    const title = tx.create('TEXT', frame, { characters: '日本語' });
+    const body = tx.create('TEXT', frame, { characters: '中文' });
+    return { frame, title, body };
+  });
+  assert.deepEqual(pending, new Set([title, body]));
+  pending.clear();
+  doc.transact((tx) => tx.set(frame, 'x', 30));
+  assert.equal(pending.size, 0);
+  doc.transact((tx) => tx.set(title, 'fontWeight', 700));
+  doc.transact((tx) => tx.set(body, 'textRuns', [{ start: 0, end: 2, style: { fontWeight: 700 } }]));
+  assert.deepEqual(pending, new Set([title, body]));
+  pending.clear();
+  doc.transact((tx) => tx.set(frame, 'deleted', true));
+  assert.equal(pending.size, 0);
+  doc.undo();
+  assert.deepEqual(pending, new Set([title, body]));
+});
+
+test('a first click selects the top-level frame; an open frame exposes its children and Mod selects directly', () => {
   const { editor, page } = setup();
   const ids = editor.commit('setup', (tx) => {
     const frame = tx.create('FRAME', page, { width: 400, height: 400 });
@@ -31,11 +56,15 @@ test('a top-level frame is an artboard: a click takes the outermost layer inside
   });
   assert.equal(editor.isArtboard(ids.frame), true);
   assert.equal(editor.isArtboard(ids.card), false, 'a nested frame is not an artboard');
-  assert.equal(editor.selectableFor(ids.loose, false), ids.loose, 'a layer right in an artboard is taken itself, as in Figma');
-  assert.equal(editor.selectableFor(ids.rect, false), ids.group, 'a group in an artboard is taken whole');
-  assert.equal(editor.selectableFor(ids.inner, false), ids.card, 'a nested frame is taken whole');
+  assert.equal(editor.selectableFor(ids.loose, false), ids.frame);
+  assert.equal(editor.selectableFor(ids.rect, false), ids.frame);
+  assert.equal(editor.selectableFor(ids.inner, false), ids.frame);
   assert.equal(editor.selectableFor(ids.frame, false), ids.frame);
   assert.equal(editor.selectableFor(ids.rect, true), ids.rect);
+  editor.setSelection([ids.frame]);
+  assert.equal(editor.selectableFor(ids.loose, false), ids.loose);
+  assert.equal(editor.selectableFor(ids.rect, false), ids.group);
+  assert.equal(editor.selectableFor(ids.inner, false), ids.card);
   editor.setSelection([ids.group]);
   assert.equal(editor.selectableFor(ids.rect, false), ids.rect, 'a selected group is entered');
   editor.setSelection([ids.card]);
@@ -71,6 +100,50 @@ test('Shift+A infers direction and spacing from the arrangement (FR-AL-012)', ()
   assert.deepEqual(doc.children(frame), ids, 'children ordered left to right');
   assert.equal(doc.get(frame, 'width'), 160);
   assert.deepEqual(editor.scene.bounds(ids[2]!), { x: 120, y: 0, width: 40, height: 40 });
+});
+
+test('toggling auto layout on a populated frame preserves its geometry and keeps overlaps out of flow', () => {
+  const { editor, doc, page } = setup();
+  const [frame, background, upper, lower] = editor.commit('setup', (tx) => {
+    const frame = tx.create('FRAME', page, { x: 80, y: 40, width: 400, height: 300, rotation: 15 });
+    const background = tx.create('RECTANGLE', frame, { x: 0, y: 0, width: 400, height: 300 });
+    const upper = tx.create('RECTANGLE', frame, { x: 18, y: 30, width: 250, height: 45 });
+    const lower = tx.create('RECTANGLE', frame, { x: 73, y: 96, width: 140, height: 65 });
+    return [frame, background, upper, lower] as const;
+  });
+  const geometry = () => [frame, background, upper, lower].map((id) =>
+    (['x', 'y', 'width', 'height', 'rotation'] as const).map((key) => doc.get(id, key)));
+  const before = geometry();
+  editor.setSelection([frame]);
+  editor.addAutoLayout();
+  assert.notEqual(doc.get(frame, 'layoutMode'), 'NONE');
+  assert.equal(doc.get(background, 'positioning'), 'ABSOLUTE');
+  assert.deepEqual(doc.children(frame), [background, upper, lower]);
+  assert.deepEqual(geometry(), before);
+  editor.addAutoLayout();
+  assert.equal(doc.get(frame, 'layoutMode'), 'NONE');
+  assert.deepEqual(geometry(), before);
+});
+
+test('an aligned row stays in flow when auto layout is toggled on a fixed-size frame', () => {
+  const { editor, doc, page } = setup();
+  const [frame, a, b] = editor.commit('setup', (tx) => {
+    const frame = tx.create('FRAME', page, { width: 320, height: 160 });
+    const a = tx.create('RECTANGLE', frame, { x: 20, y: 30, width: 80, height: 40 });
+    const b = tx.create('RECTANGLE', frame, { x: 118, y: 40, width: 60, height: 20 });
+    return [frame, a, b] as const;
+  });
+  editor.setSelection([frame]);
+  editor.addAutoLayout();
+  assert.equal(doc.get(frame, 'layoutMode'), 'HORIZONTAL');
+  assert.equal(doc.get(frame, 'counterAlign'), 'CENTER');
+  assert.equal(doc.get(frame, 'itemSpacing'), 18);
+  assert.equal(doc.get(a, 'positioning'), 'AUTO');
+  assert.equal(doc.get(b, 'positioning'), 'AUTO');
+  assert.deepEqual(editor.scene.bounds(b), { x: 118, y: 40, width: 60, height: 20 });
+  editor.addAutoLayout();
+  assert.deepEqual(editor.scene.bounds(frame), { x: 0, y: 0, width: 320, height: 160 });
+  assert.deepEqual(editor.scene.bounds(b), { x: 118, y: 40, width: 60, height: 20 });
 });
 
 test('undo restores the previous selection', () => {
@@ -1257,10 +1330,10 @@ test('sections: placement rules, wrapping, selection inside, adopting, ungroup (
   editor.commit('status', (tx) => tx.set(section, 'devStatus', 'READY_FOR_DEV'));
   assert.equal(doc.get(section, 'devStatus'), 'READY_FOR_DEV');
 
-  // Inside a section layers behave as on the page: a frame there is an artboard, its layers are clicked directly.
+  // Inside a section layers behave as on the page: a first click takes the frame.
   editor.setSelection([]);
   assert.equal(editor.isArtboard(ids.a), true);
-  assert.equal(editor.selectableFor(ids.inner, false), ids.inner);
+  assert.equal(editor.selectableFor(ids.inner, false), ids.a);
   assert.equal(editor.selectableFor(ids.b, false), ids.b);
   // A click on the empty body of a section takes the section, as in Figma (BUG-103); what is inside comes first.
   assert.deepEqual(editor.pickable([ids.b, section]), [ids.b, section]);
@@ -1341,7 +1414,7 @@ test('prototype: screens, connections, flows and a playback session (FR-PRT-001�
   // Flows: add, rename, remove.
   editor.prototype.addFlow(ids.details);
   editor.prototype.updateFlow(ids.details, { name: 'Детали', description: 'Карточка' });
-  assert.deepEqual(flows(doc, page).map((f) => f.name), ['Поток 1', 'Детали']);
+  assert.deepEqual(flows(doc, page).map((f) => f.name), ['Сценарий 1', 'Детали']);
   editor.prototype.removeFlow(ids.home);
   assert.deepEqual(flows(doc, page).map((f) => f.nodeId), [ids.details]);
   // Deleted screens drop out of flows and connections.
@@ -1596,8 +1669,14 @@ test('HTML import: the reported tree becomes frames, auto layout, mixed-style te
       },
     ],
   };
+  const { readFile } = await import('node:fs/promises');
+  const bytes = new Uint8Array(await readFile('apps/web/fonts/inter/InterVariable.woff2'));
+  const latin = { family: 'Inter', weight: 0, weightRange: '100 900', unicodeRange: 'U+0-FF', italic: false };
+  const cyrillic = { ...latin, unicodeRange: 'U+400-52F' };
   // The tree comes from a page as plain JSON: typed loosely here, as it arrives.
-  const { id, count } = buildHtmlImport(editor, tree as unknown as Parameters<typeof buildHtmlImport>[1], [{ id: 7, bytes: png }], 'Лендинг');
+  const { id, count } = buildHtmlImport(editor, tree as unknown as Parameters<typeof buildHtmlImport>[1], [{ id: 7, bytes: png }], 'Лендинг', undefined, undefined, [
+    { ...latin, mime: 'font/woff2', bytes }, { ...cyrillic, mime: 'font/woff2', bytes },
+  ]);
   assert.equal(count, 5);
   assert.equal(doc.get(id, 'name'), 'Лендинг');
   assert.deepEqual(editor.selection, [id]);
@@ -1619,10 +1698,15 @@ test('HTML import: the reported tree becomes frames, auto layout, mixed-style te
   assert.equal(fill.type, 'IMAGE');
   if (fill.type === 'IMAGE') assert.ok(doc.store.blobs.has(fill.imageHash), 'the picture is stored in the file');
   assert.deepEqual(doc.get(img!, 'sizingH'), { mode: 'FILL' });
+  const fonts = doc.get(doc.rootId, 'embeddedFonts');
+  assert.deepEqual(fonts.map(({ hash, ...font }) => font), [latin, cyrillic]);
+  assert.equal(fonts[0]!.hash, fonts[1]!.hash);
+  assert.equal(doc.store.blobs.get(fonts[0]!.hash)?.mime, 'font/woff2');
   assert.equal(doc.type(icon!), 'GROUP');
   assert.ok(doc.children(icon!).length > 0, 'the SVG became vector layers');
   editor.undo();
   assert.equal(doc.store.isAlive(id), false, 'one undo removes the whole import');
+  assert.deepEqual(doc.get(doc.rootId, 'embeddedFonts'), []);
 });
 
 test('HTML import (FEAT-169): a table of the page becomes a real table — grid cells row by row, merged cells, fills, a badge row kept in its cell', async () => {
@@ -2164,11 +2248,12 @@ test('code for developers: a layer with everything inside it (HTML + CSS, nested
   assert.match(kt, /R\.drawable\.иконка_меню/);
 });
 
-test('libraries: publish, take a component into another file, update it there, keep overrides, undo', () => {
+test('libraries: two files follow repeated publications, keep overrides and can undo updates independently', () => {
   // The library: a button (with a text style and a colour variable) and a card with a copy of the button inside.
   const lib = setup();
   const coll = lib.editor.variables.createCollection('Бренд');
   const brand = lib.editor.variables.createVariable(coll, 'COLOR', 'primary', { r: 0, g: 0.6, b: 1, a: 1 });
+  const dark = lib.editor.variables.addMode(coll, 'Тёмная');
   const btnFrame = lib.editor.commit('s', (tx) => {
     const f = tx.create('FRAME', lib.page, { name: 'Кнопка', width: 120, height: 40, fills: [{ type: 'SOLID', color: { r: 0, g: 0.6, b: 1, a: 1 }, opacity: 1, visible: true }] });
     tx.create('TEXT', f, { name: 'Подпись', characters: 'OK', x: 10, y: 10, width: 50, height: 20 });
@@ -2185,7 +2270,8 @@ test('libraries: publish, take a component into another file, update it there, k
   lib.editor.setSelection([cardFrame]);
   lib.editor.createComponent();
   const card = lib.editor.selection[0]!;
-  const publish = (): LibraryPayload => ({ ...buildLibrary(lib.doc), fileId: 'fLib0000001', name: 'Дизайн-система', publishedAt: Date.now() + Math.random() });
+  let publishedAt = 0;
+  const publish = (): LibraryPayload => ({ ...buildLibrary(lib.doc), fileId: 'fLib0000001', name: 'Дизайн-система', publishedAt: ++publishedAt });
   const v1 = publish();
   assert.deepEqual(v1.components.map((c) => c.name).sort(), ['Карточка', 'Кнопка']);
   assert.ok(v1.variables.some((v) => v.id === brand), 'variables the components use come along');
@@ -2206,6 +2292,12 @@ test('libraries: publish, take a component into another file, update it there, k
   const ownLabel = app.doc.children(ownButton).find((c) => app.doc.get(c, 'name') === 'Подпись')!;
   app.editor.commit('t', (tx) => tx.set(ownLabel, 'characters', 'Купить'));
 
+  const otherDoc = Document.createEmpty('Второй макет', 'other');
+  const other = new Editor(otherDoc, new ApproximateTextMeasurer());
+  const otherButton = placeFromLibrary(other, v1, v1.components.find((c) => c.name === 'Кнопка')!)!;
+  const otherLabel = otherDoc.children(otherButton).find((c) => otherDoc.get(c, 'name') === 'Подпись')!;
+  other.variables.setMode([otherButton], coll, dark);
+
   // The library changes: a new text, the highlight removed, a new height.
   const libLabel = lib.doc.children(button).find((c) => lib.doc.get(c, 'name') === 'Подпись')!;
   const libShine = lib.doc.children(button).find((c) => lib.doc.get(c, 'name') === 'Блик')!;
@@ -2218,6 +2310,8 @@ test('libraries: publish, take a component into another file, update it there, k
   const v2 = publish();
   assert.equal(takenUnits(app.doc).get('fLib0000001')!.length, 2);
   assert.equal(updateFromLibrary(app.editor, v2), 2);
+  assert.equal(updateFromLibrary(other, v2), 1);
+  assert.equal(otherDoc.get(otherLabel, 'characters'), 'Готово');
   assert.equal(app.doc.get(button, 'height'), 48);
   assert.ok(!app.doc.store.isAlive(libShine), 'what the library dropped is gone');
   assert.equal(app.doc.get(ownLabel, 'characters'), 'Купить', 'an own text of a copy is kept');
@@ -2226,7 +2320,22 @@ test('libraries: publish, take a component into another file, update it there, k
   const cardLabel = app.doc.children(cardButton).find((c) => app.doc.get(c, 'name') === 'Подпись')!;
   assert.equal(app.doc.get(cardLabel, 'characters'), 'Готово', 'copies inside copies follow too');
   assert.equal(app.doc.get(button, 'libraryRef')!.publishedAt, v2.publishedAt);
-  // One undo step brings the old publication back.
+  const updatedColor = { r: 0.2, g: 0.5, b: 0.9, a: 1 };
+  assert.ok(lib.editor.variables.setValue(brand, dark, updatedColor));
+  lib.editor.commit('Новый текст', (tx) => tx.set(libLabel, 'characters', 'Продолжить'));
+  const v3 = publish();
+  assert.equal(updateFromLibrary(app.editor, v3), 2);
+  assert.equal(updateFromLibrary(other, v3), 1);
+  assert.equal(otherDoc.get(otherLabel, 'characters'), 'Продолжить');
+  assert.equal(app.doc.get(ownLabel, 'characters'), 'Купить');
+  assert.equal(app.doc.get(cardLabel, 'characters'), 'Продолжить');
+  assert.equal(otherDoc.get(otherButton, 'variableModes')?.[coll], dark);
+  assert.deepEqual(otherDoc.get(brand, 'varValues')[dark], updatedColor);
+
+  // Each undo rolls back one publication in this file.
+  app.editor.undo();
+  assert.equal(app.doc.get(cardLabel, 'characters'), 'Готово');
+  assert.equal(otherDoc.get(otherLabel, 'characters'), 'Продолжить');
   app.editor.undo();
   assert.equal(app.doc.get(button, 'height'), 40);
   assert.ok(app.doc.store.isAlive(libShine));
@@ -2253,8 +2362,7 @@ test('tidy up (✦): names, whole pixels, spacing 1 px off the 4-grid, one undo 
   const menu = smartActions(editor);
   assert.equal(menu.actions[0]!.command, 'object.tidy');
   assert.equal(menu.actions[0]!.desc, tidySummary(plan));
-  // Only these (28 Oct): the rest did poorly; screen templates are on the toolbar.
-  assert.deepEqual(menu.actions.map((a) => a.command), ['object.tidy', 'smart.editLayout', 'smart.texts', 'object.autoName']);
+  assert.deepEqual(menu.actions.map((a) => a.command), ['object.tidy', 'smart.editLayout', 'smart.texts', 'smart.screenStates', 'prototype.userTests', 'object.autoName']);
   assert.ok(menu.actions.find((a) => a.command === 'smart.texts')!.ask, 'texts ask for a wish first');
   const done = applyTidy(editor, [ids.card]);
   assert.ok(done.names.size > 0);
@@ -2287,7 +2395,10 @@ test('names: the markup\'s name goes to the model; what neither it nor the rules
     const dot = tx.create('FRAME', card, { name: 'span.chip-dot', x: 40, y: 40, width: 6, height: 6 });
     const border = tx.create('RECTANGLE', card, { name: 'border', width: 400, height: 300, fills: [], strokes: [{ type: 'SOLID', color: { r: 0, g: 0, b: 0, a: 1 }, opacity: 1, visible: true }] });
     const spacer = tx.create('FRAME', card, { name: 'spacer', y: 100, width: 400, height: 32, fills: [] });
-    return { card, bar, before, dot, border, spacer };
+    const path = tx.create('VECTOR', card, { name: 'path', width: 24, height: 24 });
+    const rect = tx.create('VECTOR', card, { name: 'rect', width: 96, height: 64 });
+    const logo = tx.create('VECTOR', card, { name: 'logo-outline', width: 24, height: 24 });
+    return { card, bar, before, dot, border, spacer, path, rect, logo };
   });
   const g = globalThis as Record<string, unknown>;
   const saved = g.fetch;
@@ -2295,23 +2406,31 @@ test('names: the markup\'s name goes to the model; what neither it nor the rules
   g.fetch = async (_url: unknown, init?: RequestInit) => {
     sent = JSON.parse(String(init?.body));
     // The model names only the card and the bar.
-    return new Response(JSON.stringify({ names: { '0': 'Карточка', '1': 'Акцентная полоса', '4': 'border' } }), { headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify({ names: { '0': 'Карточка', '1': 'Акцентная полоса', '4': 'border', '6': 'path' } }), { headers: { 'Content-Type': 'application/json' } });
   };
   try {
-    assert.equal(await nameLayers(editor, [ids.card]), 6);
+    assert.equal(await nameLayers(editor, [ids.card], async () => true), 8);
   } finally {
     g.fetch = saved;
   }
-  assert.deepEqual(sent.items.map((i: { name: string }) => i.name), ['div.card', 'div.accent-bar', '::before', 'span.chip-dot', 'border', 'spacer']);
+  assert.deepEqual(sent.items.map((i: { name: string }) => i.name), ['div.card', 'div.accent-bar', '::before', 'span.chip-dot', 'border', 'spacer', 'path', 'rect']);
   assert.equal(doc.get(ids.bar, 'name'), 'Акцентная полоса');
   assert.equal(doc.get(ids.before, 'name'), 'Точка');
   assert.equal(doc.get(ids.dot, 'name'), 'Точка');
   assert.equal(doc.get(ids.border, 'name'), 'Рамка', 'the model\'s «border» is no name');
   assert.equal(doc.get(ids.spacer, 'name'), 'Отступ');
+  assert.equal(doc.get(ids.path, 'name'), 'Иконка');
+  assert.equal(doc.get(ids.rect, 'name'), 'Иллюстрация');
+  assert.equal(doc.get(ids.logo, 'name'), 'logo-outline');
+  editor.undo();
+  assert.equal(editor.autoName() > 0, true);
+  assert.equal(doc.get(ids.path, 'name'), 'Иконка');
+  assert.equal(doc.get(ids.rect, 'name'), 'Иллюстрация');
 });
 
 test('model texts and names (ai-text.ts): only layers go out, the answer lands as one undo step each, every default name by the model, the rules behind it', async () => {
   const { writeTexts, nameLayers, unnamedLayers } = await import('../src/ai-text.ts');
+  const { AiTransferCancelled } = await import('../src/ui/ai-transfer.ts');
   const { doc, editor, page } = setup();
   const ids = editor.commit('setup', (tx) => {
     const screen = tx.create('FRAME', page, { name: 'Главная', width: 390, height: 800 });
@@ -2330,8 +2449,10 @@ test('model texts and names (ai-text.ts): only layers go out, the answer lands a
     return new Response(JSON.stringify(answer), { headers: { 'Content-Type': 'application/json' } });
   };
   try {
+    await assert.rejects(writeTexts(editor, [ids.screen], 'кофейня', async () => false), AiTransferCancelled);
+    assert.equal(sent.length, 0);
     answer = { texts: { '0': 'Свежая выпечка', '1': 'Заказать' } };
-    assert.equal(await writeTexts(editor, [ids.screen], 'кофейня'), 2);
+    assert.equal(await writeTexts(editor, [ids.screen], 'кофейня', async () => true), 2);
     assert.equal(sent[0]!.screen, 'Главная');
     assert.deepEqual(sent[0]!.items.map((i: { text: string }) => i.text), ['Title', 'Button']);
     assert.equal(doc.get(ids.title, 'characters'), 'Свежая выпечка');
@@ -2340,7 +2461,7 @@ test('model texts and names (ai-text.ts): only layers go out, the answer lands a
     assert.equal(doc.get(ids.label, 'characters'), 'Button');
     // The model names what it can; what it leaves out takes the rules' name; one undo step.
     answer = { names: { '0': '«Промо»', '1': 'Заголовок акции' } };
-    assert.equal(await nameLayers(editor, [ids.screen]), 3);
+    assert.equal(await nameLayers(editor, [ids.screen], async () => true), 3);
     assert.equal(sent[1]!.items[0].type, 'FRAME');
     assert.equal(sent[1]!.items[1].hint, 'Title', 'the rules\' guess goes along');
     assert.equal(doc.get(ids.box, 'name'), 'Промо');
@@ -2350,7 +2471,7 @@ test('model texts and names (ai-text.ts): only layers go out, the answer lands a
     assert.equal(doc.get(ids.box, 'name'), 'Frame 3', 'one step');
     // The model unreachable: an error for the caller, nothing changed (renameLayers falls back to the rules).
     g.fetch = async () => { throw new Error('offline'); };
-    await assert.rejects(nameLayers(editor, [ids.screen]), /Нет связи/);
+    await assert.rejects(nameLayers(editor, [ids.screen], async () => true), /Нет связи/);
     assert.equal(doc.get(ids.box, 'name'), 'Frame 3');
   } finally {
     g.fetch = saved;
@@ -3382,6 +3503,97 @@ test('gradient background (FEAT-162): spots on a seeded grid; in a frame it fill
   assert.ok(doc.store.children(aurora).every((k) => doc.type(k) === 'VECTOR' && doc.get(k, 'effects').some((e) => e.type === 'LAYER_BLUR')));
 });
 
+test('dot grid: the same settings give the same dots, a fade drops the far side; in a frame it fills it behind everything', async () => {
+  const { dotBands, dotLayout, insertDots, DEFAULT_DOTS } = await import('../src/generators/dots.ts');
+  const s = { ...DEFAULT_DOTS, columns: 8, size: 40, fade: 'down' as const, strength: 100, width: 400, height: 200 };
+  const dots = dotLayout(s);
+  assert.deepEqual(dots, dotLayout(s));
+  assert.notDeepEqual(dots, dotLayout({ ...s, columns: 9 }));
+  const top = dots.filter((d) => d.y < 40);
+  const bottom = dots.filter((d) => d.y > 160);
+  assert.ok(top.length > 0 && bottom.length === 0, 'a full fade downward leaves the bottom empty');
+  assert.ok(top.every((d) => d.opacity > 0.9));
+  assert.deepEqual(new Set(dotBands(s).map((band) => band.opacity)), new Set(dots.map((dot) => dot.opacity)));
+  for (const [width, height] of [[1200, 40], [40, 1200], [5, 4000]] as const) {
+    const grid = dotLayout({ ...s, width, height, size: 95, fade: 'none' });
+    assert.ok(grid.length > 0 && grid.length <= 1800);
+    for (const { x, y, r } of grid) {
+      assert.ok(x - r >= -0.01 && x + r <= width + 0.01);
+      assert.ok(y - r >= -0.01 && y + r <= height + 0.01);
+    }
+  }
+  const { editor, doc } = setup();
+  const frame = editor.commit('f', (tx) => tx.create('FRAME', editor.pageId, { name: 'Слайд', x: 0, y: 0, width: 800, height: 450 }), () => []);
+  editor.commit('t', (tx) => tx.create('RECTANGLE', frame, { name: 'Заголовок', x: 20, y: 20, width: 100, height: 40 }), () => []);
+  editor.setSelection([frame]);
+  const grid = insertDots(editor, s)!;
+  assert.equal(doc.type(grid), 'FRAME');
+  assert.equal(doc.parent(grid), frame);
+  assert.equal(doc.store.children(frame)[0], grid, 'behind everything in the frame');
+  assert.equal(doc.get(grid, 'width'), 800);
+  assert.equal(doc.get(grid, 'height'), 450);
+  assert.equal(doc.get(grid, 'clipsContent'), true);
+  assert.ok(doc.store.children(grid).every((k) => doc.type(k) === 'VECTOR' && doc.get(k, 'fills')[0]!.type === 'SOLID'));
+});
+
+test('patterns: clipped editable lines, preview geometry and insertion into an auto-layout frame', async () => {
+  const { DEFAULT_PATTERN, PATTERN_PRESETS, insertPattern, patternPaths, patternStyle } = await import('../src/generators/patterns.ts');
+  const width = 360, height = 800;
+  for (const kind of ['stripes', 'grid', 'hatch'] as const) {
+    const settings = { ...DEFAULT_PATTERN, ...PATTERN_PRESETS[kind], kind };
+    const paths = patternPaths(settings, width, height);
+    assert.ok(paths.length > 10);
+    assert.ok(paths.every(({ points, closed }) => !closed && points.length === 2 && points.every(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height)));
+  }
+  const settings = { ...DEFAULT_PATTERN, kind: 'grid' as const, angle: 30, opacity: 55, thickness: 40, step: 24 };
+  assert.equal(patternStyle(settings, width, height).thickness, 23);
+  assert.ok(patternPaths(settings, 500_000, 500_000).length <= 4002);
+
+  const { editor, doc } = setup();
+  const { frame, content } = editor.commit('setup', (tx) => {
+    const frame = tx.create('FRAME', editor.pageId, { width, height, layoutMode: 'VERTICAL' });
+    const content = tx.create('RECTANGLE', frame, { width: 40, height: 40 });
+    return { frame, content };
+  });
+  editor.setSelection([frame]);
+  const layer = insertPattern(editor, settings)!;
+  const [ink] = doc.children(layer);
+  assert.deepEqual(doc.children(frame), [layer, content]);
+  assert.equal(doc.get(layer, 'positioning'), 'ABSOLUTE');
+  assert.equal(doc.get(layer, 'clipsContent'), true);
+  assert.equal(doc.get(ink!, 'opacity'), 0.55);
+  assert.equal(doc.get(ink!, 'strokeWeight'), 23);
+  assert.deepEqual(doc.get(ink!, 'vectorPaths'), patternPaths(settings, width, height));
+  assert.deepEqual(editor.selection, [layer]);
+  editor.undo();
+  assert.deepEqual(doc.children(frame), [content]);
+});
+
+test('rays and a spiral: one wedge per ray, one band for a spiral; in a frame they fill it behind everything', async () => {
+  const { rayPaths, insertRays, DEFAULT_RAYS } = await import('../src/generators/rays.ts');
+  const rays = rayPaths({ ...DEFAULT_RAYS, kind: 'rays', count: 12, width: 640, height: 360 });
+  assert.equal(rays.length, 12);
+  assert.ok(rays.every((p) => p.closed && p.points.length >= 3));
+  assert.deepEqual(rays, rayPaths({ ...DEFAULT_RAYS, kind: 'rays', count: 12, width: 640, height: 360 }));
+  const spiral = rayPaths({ ...DEFAULT_RAYS, kind: 'spiral', turns: 3, width: 640, height: 360 });
+  assert.equal(spiral.length, 1);
+  assert.ok(spiral[0]!.points.length > 40);
+  const [thick] = rayPaths({ ...DEFAULT_RAYS, kind: 'spiral', turns: 5, thickness: 45, hole: 50, width: 640, height: 360 });
+  const radius = (i: number) => Math.hypot(thick!.points[i]!.x - 320, thick!.points[i]!.y - 180);
+  assert.ok(Math.abs(radius(thick!.points.length - 1) - Math.hypot(320, 180) * 0.5) < 0.01, 'the inner edge starts at the configured hole');
+  assert.ok(radius(thick!.points.length - 1 - 72) > radius(0), 'even the thickest adjacent turns stay apart');
+  const { editor, doc } = setup();
+  const frame = editor.commit('f', (tx) => tx.create('FRAME', editor.pageId, { name: 'Слайд', width: 900, height: 500 }), () => []);
+  editor.commit('t', (tx) => tx.create('RECTANGLE', frame, { name: 'Заголовок', x: 40, y: 40, width: 80, height: 30 }), () => []);
+  editor.setSelection([frame]);
+  const burst = insertRays(editor, { ...DEFAULT_RAYS, count: 10 })!;
+  assert.equal(doc.type(burst), 'FRAME');
+  assert.equal(doc.store.children(frame)[0], burst);
+  assert.equal(doc.get(burst, 'width'), 900);
+  assert.equal(doc.get(burst, 'clipsContent'), true);
+  assert.equal(doc.get(doc.store.children(burst)[0]!, 'vectorPaths').length, 10);
+});
+
 test('doodles (FEAT-164): every kind draws; the same seed — the same stroke; an underline fits the selection, the marker goes behind it', async () => {
   const { doodle, insertDoodle, DOODLE_KINDS, DEFAULT_DOODLE } = await import('../src/generators/doodles.ts');
   for (const kind of DOODLE_KINDS) {
@@ -3558,7 +3770,7 @@ test('«Контент» (FEAT-154): sets in both languages, shuffle without rep
 });
 
 test('Batch styles (FEAT-155): set, add or multiply sizes, line height and spacing, colours shifted in OKLCH, names and folders; bound layers follow in one step', async () => {
-  const { parseNumberChange, parseLineHeight, parseLetterSpacing, planBatch, renamed } = await import('../src/batch-styles.ts');
+  const { parseNumberChange, parseLineHeight, parseLetterSpacing, formatLineHeight, formatLetterSpacing, lineHeightFromText, letterSpacingFromText, nudgeLineHeight, planBatch, renamed } = await import('../src/batch-styles.ts');
   assert.deepEqual(parseNumberChange('24'), { op: 'set', value: 24 });
   assert.deepEqual(parseNumberChange('+2'), { op: 'add', value: 2 });
   assert.deepEqual(parseNumberChange('−2'), { op: 'add', value: -2 });
@@ -3569,6 +3781,17 @@ test('Batch styles (FEAT-155): set, add or multiply sizes, line height and spaci
   assert.deepEqual(parseLineHeight('+4')!({ unit: 'AUTO' }, 20), { unit: 'PX', value: 28 }, 'auto is about 120 % of the size');
   assert.deepEqual(parseLetterSpacing('-2%')!({ unit: 'PX', value: 1 }), { unit: 'PERCENT', value: -2 });
   assert.deepEqual(parseLetterSpacing('1px')!({ unit: 'PERCENT', value: 0 }), { unit: 'PX', value: 1 });
+  assert.equal(formatLineHeight({ unit: 'AUTO' }), 'Авто');
+  assert.equal(formatLineHeight({ unit: 'PX', value: 24 }), '24');
+  assert.equal(formatLineHeight({ unit: 'PERCENT', value: 140 }), '140%');
+  assert.equal(formatLineHeight({ unit: 'MULTIPLIER', value: 1.2 }), '×1.2');
+  assert.equal(formatLetterSpacing({ unit: 'PERCENT', value: 0 }), '0%');
+  assert.equal(formatLetterSpacing({ unit: 'PX', value: 2 }), '2px');
+  assert.deepEqual(letterSpacingFromText('-2', { unit: 'PERCENT', value: 0 }), { unit: 'PX', value: -2 });
+  assert.deepEqual(letterSpacingFromText('2%', { unit: 'PX', value: 0 }), { unit: 'PERCENT', value: 2 });
+  assert.deepEqual(lineHeightFromText('×1.2', { unit: 'AUTO' }, 16), { unit: 'MULTIPLIER', value: 1.2 });
+  assert.deepEqual(lineHeightFromText('24', { unit: 'PERCENT', value: 140 }, 16), { unit: 'PX', value: 24 });
+  assert.deepEqual(nudgeLineHeight({ unit: 'AUTO' }, 4, 20), { unit: 'PX', value: 28 });
   assert.equal(renamed('Кнопки/Основная', { find: 'Основная', replace: 'Главная' }), 'Кнопки/Главная');
   assert.equal(renamed('Кнопки/Основная', { folder: 'UI / Кнопки' }), 'UI/Кнопки/Основная');
   assert.equal(renamed('Кнопки/Основная', { folder: '' }), 'Основная', 'out of folders');
@@ -3611,7 +3834,7 @@ test('Presentation (FEAT-157): a slides file, slides kept in their grid in the s
   assert.equal(isSlides(doc), true);
   assert.equal(snapshotKind(serialize(doc)), 'slides');
   const editor = new Editor(doc, new ApproximateTextMeasurer());
-  editor.editPass = (tx, final) => final && arrangeSlides(doc, tx, editor.pageId, true);
+  editor.editPass = (tx, final, changes) => final && arrangeSlides(doc, tx, editor.pageId, false, changes);
   const page = editor.pageId;
   assert.equal(slideIds(doc, page).length, 1);
   const first = slideIds(doc, page)[0]!;
@@ -3631,7 +3854,9 @@ test('Presentation (FEAT-157): a slides file, slides kept in their grid in the s
   editor.undo();
   assert.equal(slideIds(doc, page)[1], now[1]);
   // A slide moved on the canvas into the third place takes it.
-  editor.commit('drag', (tx) => tx.set(first, 'x', gridPlace(2).x + 30));
+  const drag = editor.beginGesture('drag');
+  drag.update((tx) => tx.set(first, 'x', gridPlace(2).x + 30));
+  drag.commit();
   assert.equal(slideIds(doc, page).indexOf(first), 2);
   assert.equal(doc.get(first, 'x'), gridPlace(2).x);
   // The theme: the slide's background and its texts follow their styles.
@@ -3647,6 +3872,37 @@ test('Presentation (FEAT-157): a slides file, slides kept in their grid in the s
   editor.commit('notes', (tx) => tx.set(first, 'slide', { notes: 'Сказать про рост', transition: { type: 'DISSOLVE', duration: 400 } }));
   const again = deserialize(serialize(doc));
   assert.equal(again.get(first, 'slide')?.notes, 'Сказать про рост');
+});
+
+test('Presentation: inserts a historical slide after its original and keeps each copy independently editable', async () => {
+  const { createSlidesDocument, createSlide, insertSlideFromVersion, slideIds, arrangeSlides } = await import('../src/slides.ts');
+  const { deserialize, serialize } = await import('#core');
+  const doc = createSlidesDocument('История');
+  const editor = new Editor(doc, new ApproximateTextMeasurer());
+  editor.editPass = (tx, final, changes) => final && arrangeSlides(doc, tx, editor.pageId, false, changes);
+  const page = editor.pageId;
+  const first = slideIds(doc, page)[0]!;
+  const title = doc.children(first).find((id) => doc.type(id) === 'TEXT')!;
+  const next = editor.commit('Следующий слайд', (tx) => createSlide(doc, tx, page, 'blank', first));
+  editor.commit('Черновик', (tx) => {
+    tx.set(title, 'characters', 'До правок');
+    tx.set(first, 'slide', { notes: 'Заметки черновика' });
+  });
+  const historical = deserialize(serialize(doc));
+  editor.commit('Правки', (tx) => {
+    tx.set(title, 'characters', 'После правок');
+    tx.set(first, 'slide', { notes: 'Текущие заметки' });
+  });
+
+  const copy = editor.commit('Вставить слайд из версии', (tx) => insertSlideFromVersion(doc, tx, historical, first, page, first));
+  assert.deepEqual(slideIds(doc, page), [first, copy, next]);
+  assert.equal(doc.get(doc.children(copy).find((id) => doc.type(id) === 'TEXT')!, 'characters'), 'До правок');
+  assert.equal(doc.get(copy, 'slide')?.notes, 'Заметки черновика');
+  assert.equal(doc.get(copy, 'fillStyleId'), null);
+  assert.equal(doc.get(title, 'characters'), 'После правок');
+  assert.equal(doc.get(first, 'slide')?.notes, 'Текущие заметки');
+  editor.undo();
+  assert.deepEqual(slideIds(doc, page), [first, next]);
 });
 
 test('Presentation: an imported slide is bound to the theme — its colours become «Тема/…», editing a style and another theme restyle it', async () => {
@@ -3768,6 +4024,7 @@ test('presentation «Слайд» view (FEAT-165): the slide on show is the pape
   assert.equal(editor.isPinned(title), false, 'its layers stay free');
   assert.equal(editor.canTransform(first), false);
   assert.deepEqual(editor.pickable([title, first]), [title]);
+  assert.equal(editor.selectableFor(title, false), title);
   editor.setSelection([title]);
   editor.selectParent();
   assert.deepEqual(editor.selection, [], 'going up from a layer of the slide clears the selection');
@@ -3784,7 +4041,7 @@ test('presentation «Слайд» view (FEAT-165): the slide on show is the pape
   const [copy] = editor.duplicate([first]);
   assert.ok(copy && editor.isSlide(copy));
   editor.undo();
-  // The view: zoomed out or panned away, it comes back to the whole slide in the middle.
+  // Zooming below fit preserves the chosen zoom and centers the slide.
   editor.screenSize = { width: 1200, height: 800 };
   editor.viewport.zoom = 0.05;
   editor.viewport.offsetX = 5000;
@@ -3793,6 +4050,10 @@ test('presentation «Слайд» view (FEAT-165): the slide on show is the pape
   const left = b.x * editor.viewport.zoom + editor.viewport.offsetX;
   const right = (b.x + b.width) * editor.viewport.zoom + editor.viewport.offsetX;
   assert.ok(Math.abs(left - (1200 - right)) < 1, 'centred');
+  assert.equal(editor.viewport.zoom, 0.05);
+  assert.equal(editor.stageFitted(), false);
+  assert.ok(editor.stageFitted(true));
+  editor.zoomToFit();
   assert.ok(editor.stageFitted());
   // Zoomed in, it can be looked over but not left.
   editor.viewport.zoom = 2;
@@ -4069,6 +4330,27 @@ test('a reading request that gets no answer is asked again on a fresh connection
   }
 });
 
+test('layout steps stop waiting when a transport ignores cancellation', async () => {
+  const { runLayoutStep } = await import('../src/html-import/ai.ts');
+  const ctl = new AbortController();
+  const result = runLayoutStep(ctl.signal, 1000, (signal) => {
+    assert.equal(signal.aborted, false);
+    return new Promise(() => {});
+  });
+  ctl.abort();
+  await assert.rejects(result, { name: 'AbortError' });
+});
+
+test('layout steps abort the transport and report a timeout', async () => {
+  const { runLayoutStep } = await import('../src/html-import/ai.ts');
+  let requestSignal: AbortSignal | undefined;
+  await assert.rejects(runLayoutStep(new AbortController().signal, 5, (signal) => {
+    requestSignal = signal;
+    return new Promise(() => {});
+  }), { name: 'TimeoutError' });
+  assert.equal(requestSignal?.aborted, true);
+});
+
 test('layout from a description: the HTML is cut out of the model answer; the layer is named by the first words', async () => {
   const { extractHtml, promptName } = await import('../src/html-import/ai.ts');
   assert.equal(extractHtml('Вот макет:\n```html\n<!DOCTYPE html><html><body>x</body></html>\n```\nГотово!'), '<!DOCTYPE html><html><body>x</body></html>');
@@ -4093,6 +4375,15 @@ test('layout from a description: pictures go to the model as placeholders and co
   const pic = 'data:image/png;base64,iVBORw0KGgo=';
   const packed = packPictures(`<img src="${pic}"><div style="background:url(${pic})"></div><img src="data:image/jpeg;base64,/9j/4A==">`);
   assert.equal(packed.html, '<img src="cs-img:0"><div style="background:url(cs-img:0)"></div><img src="cs-img:1">');
+  const spaced = packPictures('<main>\n  <!-- draft -->\n  <h1>Заголовок</h1>\n</main>');
+  assert.equal(spaced.html, '<main>\n<h1>Заголовок</h1>\n</main>');
+  const { styleDigest } = await import('../src/html-import/ai.ts');
+  const digest = styleDigest('<<<<<<< SEARCH\n<h1 style="color:#00bcd4">Приоритет 1</h1>\n=======\n<h1>Приоритет 1</h1>\n>>>>>>> REPLACE\n<style>.title{color:#111;font-size:48px;border-bottom:4px solid #ff2b85}.row{color:#333}</style>');
+  assert.match(digest, /#111/);
+  assert.match(digest, /\.title/);
+  assert.doesNotMatch(digest, /Приоритет/);
+  assert.doesNotMatch(digest, /#00bcd4/);
+  assert.doesNotMatch(digest, /border-bottom/);
   assert.equal(packed.restore('<main><img src="cs-img:1"><img src="cs-img:7"></main>'), '<main><img src="data:image/jpeg;base64,/9j/4A=="><img src="cs-img:7"></main>');
 
   const { readAttachment, xlsxText, docxText } = await import('../src/html-import/attachments.ts');
@@ -4110,8 +4401,37 @@ test('layout from a description: pictures go to the model as placeholders and co
   // «Цена;Кофе» in Windows-1251, as Excel saves a CSV in Russian.
   const cp1251 = new Uint8Array([0xd6, 0xe5, 0xed, 0xe0, 0x3b, 0xca, 0xee, 0xf4, 0xe5]);
   assert.equal((await readAttachment('menu.csv', cp1251)).text, 'Цена;Кофе');
-  await assert.rejects(readAttachment('photo.png', new Uint8Array([1])), /картинки нейросеть не видит/);
+  const reference = '<style>@font-face{src:url(data:font/woff2;base64,' + 'A'.repeat(60_000)
+    + ')}:root{--pink:#FF3495}' + '/* style */'.repeat(5000) + '</style><main>Седьмой слайд</main>';
+  const html = await readAttachment('Reference.HTML', enc(reference));
+  assert.equal(html.cut, undefined);
+  assert.equal(html.text, reference.replace(/A{60000}/, ''));
+  assert.ok(html.text.length > 40_000);
+  await assert.rejects(readAttachment('photo.png', new Uint8Array([1])), /PNG, JPEG/);
+  await assert.rejects(readAttachment('icon.svg', new Uint8Array([1])), /PNG, JPEG/);
   await assert.rejects(readAttachment('old.xls', new Uint8Array([1])), /не прочитать/);
+});
+
+test('a slide redraw is a whole page that keeps the rows, and a deck-wide restyle is not replanned', async () => {
+  const { deckRedraw, takeSlideRewrite } = await import('../src/html-import/ai.ts');
+  assert.equal(deckRedraw('Сделай красивую презентацию из этих слайдов'), true);
+  assert.equal(deckRedraw('убери повторы, сохрани сроки'), false);
+  const page = '<main><h1>Приоритет один</h1><p>Владелец заявки</p><table><tr><td>1099887</td><td>220145</td><td>Емец Игорь</td><td>Статус открыт</td></tr></table></main>';
+  const answer = '<!DOCTYPE html><html><body><main><h1>Приоритет один</h1><p>Владелец заявки</p><table><tr><th>ID</th><th>Кто</th></tr><tr><td>1099887</td><td>220145</td><td>Емец Игорь</td><td>Статус открыт</td></tr></table></main></body></html>';
+  const ok = takeSlideRewrite(page, answer);
+  assert.equal(ok?.applied, 1);
+  assert.match(ok!.html, /1099887/);
+  assert.equal(takeSlideRewrite(page, '<!DOCTYPE html><html><body><main><h1>Пустой слайд</h1></main></body></html>'), null);
+  assert.equal(takeSlideRewrite(page, '<<<<<<< SEARCH\n<h1>Приоритет один</h1>\n=======\n<h1>Другое</h1>\n>>>>>>> REPLACE'), null);
+  // A clean page is much shorter than the layer export. Length is not a reason to throw it away.
+  const { applyEdits } = await import('../src/html-import/ai.ts');
+  const dump = `${page}\n<style>${'.row{color:#111;padding:8px}'.repeat(400)}</style>`;
+  const short = applyEdits(dump, answer);
+  assert.equal(short?.applied, 1);
+  assert.ok(answer.length < dump.length * 0.5);
+  assert.match(short!.html, /1099887/);
+  const fragment = '<!DOCTYPE html><html><body><main><h1>Приоритет один</h1><p>Владелец заявки</p><table><tr><td>1099887</td><td>220145</td><td>Емец Игорь</td><td>Статус открыт</td></tr></table></main></body>';
+  assert.match(takeSlideRewrite(page, fragment)!.html, /<\/html>/);
 });
 
 test('layout from a description: a change comes as edit blocks applied to the page — exact or with other spacing; a piece of a page is refused, a whole page taken', async () => {
@@ -4128,6 +4448,13 @@ test('layout from a description: a change comes as edit blocks applied to the pa
   const loose = applyEdits(page, '<<<<<<< SEARCH\n<header class="h"> <b>Кофе &amp; Уют</b>\n=======\n<header class="h"><b>Новое</b>\n>>>>>>> REPLACE')!;
   assert.equal(loose.applied, 1);
   assert.match(loose.html, /<header class="h"><b>Новое<\/b>\s*<\/header>/);
+  // Either side may break the line after a tag. Both still match.
+  const fromLines = applyEdits('<main><h1>Заголовок</h1></main>', '<<<<<<< SEARCH\n<main>\n<h1>Заголовок</h1>\n</main>\n=======\n<main>\n<h1 class="title">Заголовок</h1>\n</main>\n>>>>>>> REPLACE')!;
+  const fromGlue = applyEdits('<main>\n<h1>Заголовок</h1>\n</main>', '<<<<<<< SEARCH\n<main><h1>Заголовок</h1></main>\n=======\n<main><h1 class="title">Заголовок</h1></main>\n>>>>>>> REPLACE')!;
+  assert.equal(fromLines.applied, 1);
+  assert.equal(fromGlue.applied, 1);
+  assert.match(fromLines.html, /class="title"/);
+  assert.match(fromGlue.html, /class="title"/);
   // Not blocks: a whole page is taken, a piece of one is not (it would wipe the rest).
   const whole = `<!DOCTYPE html>${page.replace('Меню', 'Каталог')}`;
   assert.equal(applyEdits(page, whole)!.html, whole);
@@ -4222,7 +4549,7 @@ test('Export for a change by a description: layers carry their names; a layer fi
   assert.doesNotMatch(plain, /data-name/, 'the code panel stays as it was');
   const named = htmlTree(doc, slide, undefined, undefined, true);
   assert.match(named, /<div class="точки-навигации" data-name="Точки навигации">/);
-  assert.match(named, /data-name="Счётчик &quot;слайдов&quot;">Слайд 1 из 4<\/p>/);
+  assert.match(named, /data-name="Счётчик &quot;слайдов&quot;" data-cs-layer="[^"]+">Слайд 1 из 4<\/p>/);
   assert.doesNotMatch(named, /<div class="слайд"[^>]*data-name/, 'the top element is the page, its name is kept on the slide');
   const dotRule = named.match(/\.активная-точка \{[^}]*\}/)![0];
   assert.match(dotRule, /height: 12px/);
@@ -6049,4 +6376,176 @@ test('Sketch import (step 9): artboards, shapes, turned layers, styled text, pic
   assert.deepEqual(fontOf('HelveticaNeue-MediumItalic'), { family: 'Helvetica Neue', weight: 500, italic: true });
   assert.deepEqual(fontOf('SFProText-Semibold'), { family: 'SF Pro Text', weight: 600, italic: false });
   assert.deepEqual(fontOf('Roboto'), { family: 'Roboto', weight: 400, italic: false });
+});
+
+test('creating a color variable from a fill keeps paint opacity and is one undo step', () => {
+  const { doc, editor, page } = setup();
+  const color = { r: 1, g: 0.25, b: 0, a: 1 };
+  const layer = editor.commit('Paint', (tx) => tx.create('RECTANGLE', page, {
+    fills: [{ type: 'SOLID', color, opacity: 0.5, visible: true }],
+  }));
+  const variable = editor.variables.createColorFromPaint('fills/0', [layer]);
+  assert.ok(variable);
+  assert.equal(doc.get(layer, 'boundVariables')?.['fills/0'], variable);
+  assert.deepEqual(editor.variables.previewValue(variable, [layer]), color);
+  assert.equal(doc.get(layer, 'fills')[0]?.opacity, 0.5);
+  editor.undo();
+  assert.equal(doc.collections().length, 0);
+  assert.equal(doc.get(layer, 'boundVariables'), null);
+});
+
+test('an AI layout copy adds an editable variant beside the original without overlapping the next frame', async () => {
+  const { buildHtmlFrames } = await import('../src/html-import/build.ts');
+  const { doc, editor, page } = setup();
+  const [original, neighbor] = editor.commit('Frames', (tx) => [
+    tx.create('FRAME', page, { x: 0, y: 10, width: 400, height: 300 }),
+    tx.create('FRAME', page, { x: 500, y: 10, width: 400, height: 300 }),
+  ] as const);
+  const source = '<html><body><main>Variant</main></body></html>';
+  const { id } = buildHtmlFrames(editor, [{ tree: { t: 'FRAME', w: 400, h: 300 }, images: [], name: 'Variant', source }], original);
+  assert.equal(doc.get(id, 'y'), 10);
+  assert.ok(doc.get(id, 'x') >= 900);
+  assert.equal(doc.get(id, 'aiSource')?.html, source);
+  assert.equal(doc.store.isAlive(original), true);
+  assert.equal(doc.store.isAlive(neighbor), true);
+  editor.undo();
+  assert.deepEqual(doc.children(page), [original, neighbor]);
+});
+
+test('matching paint replacement binds only selected matching layers and preserves paint opacity', () => {
+  const { doc, editor, page } = setup();
+  const red = { r: 1, g: 0, b: 0, a: 1 };
+  const [first, second, third] = editor.commit('Solid paints', (tx) => [0.5, 0.6, 0.7].map((opacity) =>
+    tx.create('RECTANGLE', page, { fills: [{ type: 'SOLID', color: red, opacity, visible: true }] }),
+  )) as [NodeId, NodeId, NodeId];
+  const variable = editor.variables.createColorFromPaint('fills/0', [first])!;
+  assert.equal(editor.variables.matchingPagePaints(variable).length, 2);
+  assert.equal(editor.variables.bindMatchingPaints(variable, new Set([second])), 1);
+  assert.equal(doc.get(second, 'boundVariables')?.['fills/0'], variable);
+  assert.equal(doc.get(second, 'fills')[0]?.opacity, 0.6);
+  assert.equal(doc.get(third, 'boundVariables'), null);
+  editor.undo();
+  assert.equal(doc.get(first, 'boundVariables')?.['fills/0'], variable);
+  assert.equal(doc.get(second, 'boundVariables'), null);
+});
+
+test('variable mode preview resolves aliases, respects nested overrides and identifies manual paints without changing the document', () => {
+  const { doc, editor, page } = setup();
+  const vars = editor.variables;
+  const theme = vars.createCollection('Theme');
+  const light = doc.get(theme, 'modes')[0]!.id;
+  const dark = vars.addMode(theme, 'Dark');
+  const white = { r: 1, g: 1, b: 1, a: 1 };
+  const black = { r: 0, g: 0, b: 0, a: 1 };
+  const color = vars.createVariable(theme, 'COLOR', 'Background', white);
+  vars.setValue(color, dark, black);
+  const semantics = vars.createCollection('Semantics');
+  const alias = vars.createVariable(semantics, 'COLOR', 'Surface', { type: 'ALIAS', id: color });
+  const fill = { type: 'SOLID' as const, color: white, opacity: 1, visible: true };
+  const { frame, changes, manual, nested, stays } = editor.commit('Layers', (tx) => {
+    const frame = tx.create('FRAME', page, { fills: [] });
+    const changes = tx.create('RECTANGLE', frame, { fills: [fill], boundVariables: { 'fills/0': alias } });
+    const manual = tx.create('RECTANGLE', frame, { fills: [fill] });
+    const nested = tx.create('FRAME', frame, { fills: [], variableModes: { [theme]: light } });
+    const stays = tx.create('RECTANGLE', nested, { fills: [fill], boundVariables: { 'fills/0': alias } });
+    return { frame, changes, manual, nested, stays };
+  });
+  assert.deepEqual(vars.previewMode([frame], theme, dark), { changed: [changes], manual: [manual] });
+  assert.equal(vars.explicitMode(frame, theme), null);
+  assert.deepEqual(doc.get(changes, 'fills'), [fill]);
+  assert.deepEqual(vars.previewMode([frame, nested], theme, dark).changed, [changes, stays]);
+});
+
+test('focused AI edits reject unsolicited pages, ambiguous matches, and truncated responses', async () => {
+  const { acceptLayoutEdit } = await import('../src/html-import/ai.ts');
+  const page = '<html><body><h1>Original</h1><p>Repeat</p><p>Repeat</p></body></html>';
+  const patch = (search: string, replacement: string) => `<<<<<<< SEARCH\n${search}\n=======\n${replacement}\n>>>>>>> REPLACE`;
+  const change = patch('<h1>Original</h1>', '<h1>Revised</h1>');
+  assert.equal(acceptLayoutEdit(page, change, false)?.html, page.replace('Original', 'Revised'));
+  assert.equal(acceptLayoutEdit(page, page.replace('Original', 'Revised'), false), null);
+  assert.equal(acceptLayoutEdit(page, patch('<p>Repeat</p>', ''), false), null);
+  assert.equal(acceptLayoutEdit(page, change + '\n<<<<<<< SEARCH\n<p>Repeat</p>', false), null);
+  assert.equal(acceptLayoutEdit(page, change + '\n' + patch('Missing', 'After'), false), null);
+});
+
+test('screen flips reflect a warped layer about its centre under a rotated parent', async () => {
+  const { apply, warpMap } = await import('#geometry');
+  const { editor, doc, page } = setup();
+  const id = editor.commit('fixture', (tx) => {
+    const parent = tx.create('FRAME', page, { x: 210, y: 160, width: 300, height: 240, rotation: 24 });
+    return tx.create('RECTANGLE', parent, {
+      x: 70, y: 55, width: 120, height: 90, rotation: 31,
+      warp: { type: 'PERSPECTIVE', corners: [{ x: 0.1, y: 0 }, { x: 0.7, y: 0.15 }, { x: 0.95, y: 1 }, { x: 0.32, y: 0.82 }] },
+    });
+  });
+  editor.setSelection([id]);
+  const samples = [{ x: 0.16, y: 0.24 }, { x: 0.72, y: 0.39 }, { x: 0.8, y: 0.91 }];
+  const point = (uv: { x: number; y: number }) => {
+    const q = warpMap(doc.get(id, 'warp')!)(uv.x, uv.y);
+    return apply(editor.scene.world(id), { x: q.x * 120, y: q.y * 90 });
+  };
+  for (const axis of ['H', 'V'] as const) {
+    const box = editor.scene.bounds(id);
+    const before = samples.map(point);
+    editor.flip(axis);
+    for (const [i, uv] of samples.entries()) {
+      const got = point(axis === 'H' ? { x: 1 - uv.x, y: uv.y } : { x: uv.x, y: 1 - uv.y });
+      const old = before[i]!;
+      const expected = axis === 'H' ? { x: 2 * box.x + box.width - old.x, y: old.y } : { x: old.x, y: 2 * box.y + box.height - old.y };
+      assert.ok(Math.hypot(got.x - expected.x, got.y - expected.y) < 0.025, JSON.stringify({ axis, got, expected }));
+    }
+    editor.undo();
+  }
+});
+
+test('rectangles are numbered, and a copy of a default name takes the next number', () => {
+  const { editor, doc, page } = setup();
+  const ids: NodeId[] = [];
+  for (let i = 0; i < 5; i++) {
+    const gesture = editor.beginGesture('Создать');
+    let id: NodeId = '';
+    gesture.update((tx) => {
+      id = tx.create('RECTANGLE', page, { name: editor.nextName('RECTANGLE'), width: 40, height: 40 });
+    });
+    gesture.commit();
+    ids.push(id);
+  }
+  assert.deepEqual(
+    ids.map((id) => doc.get(id, 'name')),
+    ['Прямоугольник 1', 'Прямоугольник 2', 'Прямоугольник 3', 'Прямоугольник 4', 'Прямоугольник 5'],
+  );
+  editor.setSelection([ids[0]!]);
+  const firstCopy = editor.duplicate()[0]!;
+  assert.equal(doc.get(firstCopy, 'name'), 'Прямоугольник 6');
+  const secondCopy = editor.duplicate()[0]!;
+  assert.equal(doc.get(secondCopy, 'name'), 'Прямоугольник 7', 'the next duplicate numbers the copy, which is now selected');
+  editor.setSelection([ids[4]!]);
+  editor.commit('rename', (tx) => tx.set(ids[4]!, 'name', 'Кнопка'));
+  const kept = editor.duplicate()[0]!;
+  assert.equal(doc.get(kept, 'name'), 'Кнопка');
+  editor.setSelection([ids[1]!]);
+  let alt: NodeId = '';
+  editor.commit('alt', (tx) => {
+    alt = editor.duplicateInPlace(tx, [ids[1]!])[0]!;
+  });
+  assert.equal(doc.get(alt, 'name'), 'Прямоугольник 8');
+});
+
+test('HTML file import preserves slide colors in a presentation with an existing theme', async () => {
+  const { buildHtmlImport } = await import('../src/html-import/build.ts');
+  const { createSlidesDocument, slideIds } = await import('../src/slides.ts');
+  const doc = createSlidesDocument('Доклад');
+  const editor = new Editor(doc, new ApproximateTextMeasurer());
+  const existing = slideIds(doc, editor.pageId)[0]!;
+  const original = doc.get(existing, 'fills');
+  const background = { r: 0.14, g: 0.14, b: 0.14 };
+  const fill = { type: 'SOLID', color: background, opacity: 1 };
+  buildHtmlImport(editor, {
+    t: 'FRAME', w: 640, h: 360,
+    children: [{ t: 'FRAME', w: 640, h: 360, fills: [fill] }],
+  }, [], 'HTML');
+  const added = slideIds(doc, editor.pageId).at(-1)!;
+  assert.notEqual(added, existing);
+  assert.deepEqual(doc.get(added, 'fills')[0], { type: 'SOLID', color: { ...background, a: 1 }, opacity: 1, visible: true });
+  assert.deepEqual(doc.get(existing, 'fills'), original);
 });

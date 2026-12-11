@@ -8,9 +8,11 @@
 // brings its Google fonts along by itself).
 
 import { base64ToBytes, tr, type Document, type EmbeddedFont } from '#core';
+import { rememberFaces } from './font-library.ts';
 
 const registered = new Set<string>();
-const key = (f: EmbeddedFont) => `${f.hash}\u0000${f.family}\u0000${f.weight}\u0000${f.italic}`;
+const loading = new Map<string, Promise<boolean>>();
+const key = (f: EmbeddedFont) => `${f.hash}\u0000${f.family}\u0000${f.weight}\u0000${f.italic}\u0000${f.weightRange ?? ''}\u0000${f.unicodeRange ?? ''}`;
 
 export function embeddedFonts(doc: Document): EmbeddedFont[] {
   return (doc.get(doc.rootId, 'embeddedFonts') as EmbeddedFont[] | undefined) ?? [];
@@ -33,19 +35,40 @@ export async function registerEmbeddedFonts(doc: Document): Promise<string[]> {
     if (registered.has(k)) continue;
     const blob = doc.store.blobs.get(f.hash);
     if (!blob) continue;
-    registered.add(k);
-    try {
-      const face = new FontFace(f.family, base64ToBytes(blob.data) as BufferSource, { weight: f.weight === 0 ? '1 1000' : String(f.weight), style: f.italic ? 'italic' : 'normal' });
-      await face.load();
-      document.fonts.add(face);
-      added.push(f.family);
-    } catch {
-      registered.delete(k);
+    let task = loading.get(k);
+    if (!task) {
+      task = (async () => {
+        try {
+          const face = new FontFace(f.family, base64ToBytes(blob.data) as BufferSource, { weight: f.weightRange ?? (f.weight === 0 ? '1 1000' : String(f.weight)), style: f.italic ? 'italic' : 'normal', ...(f.unicodeRange ? { unicodeRange: f.unicodeRange } : {}) });
+          await face.load();
+          document.fonts.add(face);
+          registered.add(k);
+          return true;
+        } catch {
+          return false;
+        }
+      })().finally(() => loading.delete(k));
+      loading.set(k, task);
     }
+    if (await task) added.push(f.family);
   }
   const families = [...new Set(added)];
   if (families.length) for (const fn of registeredListeners) fn(families);
   return families;
+}
+
+/** Use the document's own fonts for the initial paint, with a bounded wait. */
+export async function prepareEmbeddedFonts(doc: Document): Promise<void> {
+  if (!embeddedFonts(doc).length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      registerEmbeddedFonts(doc).catch(() => undefined),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, 750); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ---------- reading a font file ----------
@@ -235,6 +258,7 @@ function addEntries(doc: Document, entries: { info: FontInfo; bytes: Uint8Array;
     },
     { label: tr('Встроить шрифт'), undoable },
   );
+  rememberFaces(entries.map((entry) => ({ family: entry.info.family, weight: entry.info.weight, italic: entry.info.italic, mime: entry.mime, bytes: entry.bytes })));
 }
 
 /** Weights Google has: whole hundreds, 100…900. */
@@ -246,7 +270,7 @@ function googleWeight(weight: number): number {
  * One face from Google Fonts through our server: bytes, 'missing' (Google has
  * no such family or face) or 'failed' (no server here, no network, Google down).
  */
-async function googleFace(family: string, weight: number, italic: boolean): Promise<Uint8Array | 'missing' | 'failed'> {
+export async function googleFace(family: string, weight: number, italic: boolean): Promise<Uint8Array | 'missing' | 'failed'> {
   try {
     const res = await fetch(`/api/fonts/google?family=${encodeURIComponent(family)}&weight=${weight}${italic ? '&italic=1' : ''}`, { headers: { 'X-CS': '1' }, signal: AbortSignal.timeout(20_000) });
     if (res.status === 404 && (res.headers.get('content-type') ?? '').includes('json')) return 'missing';
@@ -390,4 +414,11 @@ export async function embedLocalFamily(doc: Document, family: string): Promise<{
 /** Removes a family from the file (the text falls back to what this computer has). */
 export function removeEmbeddedFamily(doc: Document, family: string): void {
   doc.transact((tx) => tx.set(doc.rootId, 'embeddedFonts', embeddedFonts(doc).filter((f) => f.family !== family)), { label: tr('Убрать шрифт из файла') });
+}
+
+/** Loads the fonts that ship with the editor; never blocks start-up for more than a few seconds. */
+export async function loadBundledFonts(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts) return;
+  const loads = ['400 16px Inter', '700 16px Inter', 'italic 400 16px Inter'].map((font) => document.fonts.load(font, tr('AaЯя')));
+  await Promise.race([Promise.allSettled(loads), new Promise((resolve) => setTimeout(resolve, 3000))]);
 }

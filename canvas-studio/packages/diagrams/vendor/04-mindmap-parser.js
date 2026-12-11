@@ -85,16 +85,71 @@ function cleanNodeText(str) {
 // Парсинг текста с отступами в дерево.
 // Одинаковый отступ — соседи; больший — дети строки выше (и для → Горизонт, и для ↓ Вертикаль).
 // Подпись под блоком: «Узел // текст» или отдельная строка «// текст» (как в BPMN).
+const TREE_ID_SUFFIX = /\s+\[@(?:id|ид)\s+([\p{L}\p{N}_-]+)\]\s*$/iu;
+const TREE_LINK_DIRECTIVE = /^@(?:link|связь)(?:\s|$)/iu;
+const TREE_LINK = /^@(?:link|связь)\s+([\p{L}\p{N}_-]+)\s*->\s*([\p{L}\p{N}_-]+)$/iu;
+
+function treeExtraLinks(root, declarations, diagnostics) {
+    const byId = new Map();
+    const outgoing = new Map();
+    const walk = (node) => {
+        outgoing.set(node, node.children.slice());
+        if (node.referenceId) {
+            if (byId.has(node.referenceId)) {
+                byId.set(node.referenceId, null);
+                diagnostics.push(diag('warning', `Повторяется ID «${node.referenceId}»`, { line: node.sourceLine, code: 'tree_duplicate_id' }));
+            } else byId.set(node.referenceId, node);
+        }
+        node.children.forEach(walk);
+    };
+    walk(root);
+    const links = [];
+    for (const { text, line } of declarations) {
+        const match = TREE_LINK.exec(text);
+        if (!match) {
+            diagnostics.push(diag('warning', 'Запишите связь как @связь предок -> потомок или @link parent -> child', { line, code: 'tree_bad_link' }));
+            continue;
+        }
+        const from = byId.get(match[1]);
+        const to = byId.get(match[2]);
+        if (!from || !to) {
+            diagnostics.push(diag('warning', 'Связь требует двух существующих уникальных ID', { line, code: 'tree_missing_id' }));
+            continue;
+        }
+        if (outgoing.get(from).includes(to)) {
+            diagnostics.push(diag('warning', 'Такая связь уже есть', { line, code: 'tree_duplicate_link' }));
+            continue;
+        }
+        const seen = new Set();
+        const pending = [to];
+        while (pending.length && !seen.has(from)) {
+            const node = pending.pop();
+            if (seen.has(node)) continue;
+            seen.add(node);
+            for (const child of outgoing.get(node)) pending.push(child);
+        }
+        if (seen.has(from)) {
+            diagnostics.push(diag('warning', 'Связь образует цикл', { line, code: 'tree_cyclic_link' }));
+            continue;
+        }
+        outgoing.get(from).push(to);
+        links.push({ from, to });
+    }
+    return links;
+}
+
 function parseTree(text, opts) {
     opts = opts || {};
     const clean = text.replace(/·/g, ' ')
                       .replace(/\t/g, '    ');
     const rawLines = clean.split('\n');
     const lines = [];
+    const declarations = [];
     rawLines.forEach((l, idx) => {
         const t = l.trim();
         if (!t || t.charAt(0) === '#') return; // # — только файл-комментарий; // обрабатываем ниже
-        lines.push({ text: l, line: idx + 1 });
+        if (TREE_LINK_DIRECTIVE.test(t)) declarations.push({ text: t, line: idx + 1 });
+        else lines.push({ text: l, line: idx + 1 });
     });
     if (!lines.length) return null;
 
@@ -128,11 +183,13 @@ function parseTree(text, opts) {
     }
 
     // Корень
-    const rootClean = cleanNodeText(lines[startIdx].text.trim());
+    const rootLine = lines[startIdx].text.trim();
+    const rootClean = cleanNodeText(rootLine.replace(TREE_ID_SUFFIX, ''));
     const rootLink = typeof parseMindmapNodeLink === 'function'
         ? parseMindmapNodeLink(rootClean.text)
         : { text: rootClean.text, href: null };
     const root = new MindMapNode(rootLink.text);
+    root.referenceId = TREE_ID_SUFFIX.exec(rootLine)?.[1];
     root.done = rootClean.done;
     root.href = rootLink.href || null;
     root.assignee = rootClean.assignee || null;
@@ -166,7 +223,7 @@ function parseTree(text, opts) {
                 hint: 'Используйте таб или 4 пробела на уровень'
             }));
         }
-        const cleaned = cleanNodeText(trimmed);
+        const cleaned = cleanNodeText(trimmed.replace(TREE_ID_SUFFIX, ''));
         const linked = typeof parseMindmapNodeLink === 'function'
             ? parseMindmapNodeLink(cleaned.text)
             : { text: cleaned.text, href: null };
@@ -181,6 +238,7 @@ function parseTree(text, opts) {
             continue;
         }
         const node = new MindMapNode(nodeText);
+        node.referenceId = TREE_ID_SUFFIX.exec(trimmed)?.[1];
         node.done = nodeDone;
         node.href = linked.href || null;
         node.assignee = cleaned.assignee || null;
@@ -200,6 +258,7 @@ function parseTree(text, opts) {
         node.level = (parent.level || 0) + 1;
         lastNode = node;
     }
+    root.extraLinks = treeExtraLinks(root, declarations, diagnostics);
     if (diagnostics.length && typeof attachDiagnostics === 'function') {
         attachDiagnostics(root, diagnostics);
     } else {

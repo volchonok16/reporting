@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { anonymize, deserialize, Document, serialize, toSnapshot, validOp, type Op } from '../src/index.ts';
+import { anonymize, deserialize, Document, serialize, toSnapshot, validOp, validProp, type Op } from '../src/index.ts';
+
+test('synchronous serialization writes the same snapshot while public snapshots keep independent properties', () => {
+  const doc = Document.createEmpty('Snapshot');
+  const id = doc.transact((tx) => tx.create('TEXT', doc.pages()[0]!, {
+    characters: 'text', textRuns: [{ start: 0, end: 4, style: { fontWeight: 700 } }],
+  }));
+  const snapshot = toSnapshot(doc);
+  const json = JSON.parse(serialize(doc));
+  assert.deepEqual({ ...json, savedAt: snapshot.savedAt }, snapshot);
+  snapshot.nodes.find((node) => node.id === id)!.props.textRuns![0]!.style.fontWeight = 400;
+  assert.equal(doc.get(id, 'textRuns')[0]?.style.fontWeight, 700);
+});
+
+test('a Figma import report accepts text and layer IDs in the document schema', () => {
+  const report = { summary: ['Imported'], issues: [{ message: 'Missing font', layers: ['text:1'] }] };
+  assert.equal(validProp('figImportReport', report), true);
+  assert.equal(validProp('figImportReport', { ...report, summary: 'Imported' }), false);
+  assert.equal(validProp('figImportReport', { ...report, issues: [{ message: 'Missing font', layers: [1] }] }), false);
+});
 
 const hostile = (props: Record<string, unknown>) =>
   JSON.stringify({

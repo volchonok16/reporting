@@ -5,10 +5,10 @@
 // reconnects and catches up (the server sends what was missed, or the whole
 // file). The document core resolves concurrent changes the same way everywhere.
 
-import type { Document, Op } from '#core';
-import type { ApprovalChange, ThreadChange } from './cloud.ts';
-import { inMacApp } from '#core';
+import { compareTime, deserialize, inMacApp, serialize, valueEquals, type Document, type Op } from '#core';
+import { CloudError, currentFileAccess, type ApprovalChange, type FileReviewInfo, type ThreadChange } from './cloud.ts';
 import { AppSocket } from './mac-bridge.ts';
+import { offlineOpKey } from './offline.ts';
 
 export interface Peer {
   id: string;
@@ -62,12 +62,15 @@ export interface LiveOptions {
   /** A guest without an account: the name the others see (an animal's). */
   guest?: string;
   onState(state: LiveState): void;
+  onReplacedPending?(ops: readonly Op[], draft: string): void;
+  onBlockedPending?(draft: string): void;
+  onOverwrittenRemote?(draft: string): void;
   onPeers(peers: Peer[], you: string | null): void;
   /** The server sent the whole file: replace the document (returns the new one). */
   onSnapshot(snapshot: string): Document;
   onDeleted(): void;
   /** The owner changed this person's role while the file is open. */
-  onRole(role: string): void;
+  onRole(role: string, refresh?: boolean): void;
   /** The owner took this person's access away: the session is over. */
   onRevoked(): void;
   /** This login session ended (signed out in another tab, a new password): the page starts over (BUG-162). */
@@ -79,6 +82,8 @@ export interface LiveOptions {
   onThread(change: ThreadChange): void;
   /** A frame asked to be approved, answered or back to a draft (other editors, item 9). */
   onApproval?(change: ApprovalChange): void;
+  /** The whole file was sent for approval, answered or withdrawn. */
+  onFileReview?(review: FileReviewInfo | null): void;
   /** Someone sent an emote (never kept). */
   onEmote?(from: string, emote: Emote): void;
   /** Changes made earlier (another session, without a network) still to be sent. */
@@ -91,8 +96,11 @@ export class LiveSession {
   private ws: WebSocket | null = null;
   private seq: number | null = null;
   private you: string | null = null;
+  private room: string | null = null;
   private outbox: Op[] = [];
   private readonly unacked = new Map<number, Op[]>();
+  private readonly storedOps = new Set<string>();
+  private readonly acknowledgedOps = new Set<string>();
   private nextBatch = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private retry = 0;
@@ -105,13 +113,18 @@ export class LiveSession {
   /** This person is in the spotlight (asked again after a reconnect). */
   private spotlightOn = false;
   private canEdit: boolean;
+  private reconnectDraft: string | null = null;
+  private readonly overwritten = new Map<string, Extract<Op, { kind: 'set' | 'move' }>>();
 
   constructor(options: LiveOptions) {
     this.options = options;
     this.canEdit = options.canEdit;
     this.doc = options.doc;
     this.unsubscribe = this.watch(this.doc);
-    if (options.pending?.length && this.canEdit) this.outbox.push(...options.pending);
+    if (options.pending?.length && this.canEdit) {
+      this.outbox.push(...options.pending);
+      for (const op of options.pending) this.storedOps.add(offlineOpKey(op));
+    }
     this.connect();
   }
 
@@ -120,9 +133,23 @@ export class LiveSession {
     return [...[...this.unacked.values()].flat(), ...this.outbox];
   }
 
+  offlineChanges(): { pending: Op[]; acknowledged: string[] } {
+    const pending = this.pendingOps();
+    for (const op of pending) this.storedOps.add(offlineOpKey(op));
+    return { pending, acknowledged: [...this.acknowledgedOps] };
+  }
+
+  offlineSaved(acknowledged: readonly string[]): void {
+    for (const key of acknowledged) this.acknowledgedOps.delete(key);
+  }
+
   /** Changes not yet confirmed by the server. */
   get pending(): boolean {
     return this.outbox.length > 0 || this.unacked.size > 0;
+  }
+
+  get connectionState(): LiveState {
+    return this.state;
   }
 
   private watch(doc: Document): () => void {
@@ -144,21 +171,71 @@ export class LiveSession {
     // The macOS app: its page cannot reach the server itself — the app opens the socket (mac-bridge.ts).
     const ws = inMacApp ? (new AppSocket(path) as unknown as WebSocket) : new WebSocket(`${proto}://${location.host}${path}`);
     this.ws = ws;
-    this.setState(this.seq === null ? 'connecting' : 'offline');
+    this.setState(this.seq === null && this.state !== 'offline' ? 'connecting' : 'offline');
     ws.addEventListener('open', () => {
       this.retry = 0;
-      ws.send(JSON.stringify({ type: 'hello', version: this.seq === null ? this.options.version : null, since: this.seq, rawSnapshot: true }));
+      ws.send(JSON.stringify({ type: 'hello', version: this.seq === null ? this.options.version : null, since: this.seq, ...(this.room ? { room: this.room } : {}), rawSnapshot: true }));
     });
     ws.addEventListener('message', (e) => this.receive(String(e.data)));
     ws.addEventListener('close', () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      const greeted = this.you !== null;
+      this.you = null;
       if (this.closed) return;
+      if (!greeted) void this.checkAccess();
+
       this.setState('offline');
       // Back off: 0.5 s, 1 s, 2 s … up to 15 s.
       const wait = Math.min(15_000, 500 * 2 ** this.retry++);
       setTimeout(() => this.connect(), wait);
     });
+  }
+
+  private async checkAccess(): Promise<void> {
+    try {
+      await currentFileAccess(this.options.fileId, this.options.link);
+    } catch (error) {
+      if (this.closed || this.you !== null || !(error instanceof CloudError) || ![401, 403, 404, 410].includes(error.status)) return;
+      this.blockPending();
+      this.close();
+      this.options.onRevoked();
+    }
+  }
+
+  private blockPending(): void {
+    if (this.pending) this.options.onBlockedPending?.(this.reconnectDraft ?? serialize(this.doc));
+    this.reconnectDraft = null;
+    this.overwritten.clear();
+    this.outbox = [];
+    this.unacked.clear();
+  }
+
+  private observeConcurrent(ops: readonly Op[]): void {
+    if (!this.reconnectDraft || !this.pending) return;
+    const pending = new Map<string, Extract<Op, { kind: 'set' | 'move' }>>();
+    const key = (op: Extract<Op, { kind: 'set' | 'move' }>) => JSON.stringify([op.id, op.kind === 'set' ? op.key : null]);
+    for (const op of this.pendingOps()) {
+      if (op.kind === 'set' || op.kind === 'move') pending.set(key(op), op);
+    }
+    for (const op of ops) {
+      if (op.kind !== 'set' && op.kind !== 'move') continue;
+      const k = key(op), mine = pending.get(k);
+      if (!mine || compareTime(mine.time, op.time) <= 0) continue;
+      const differs = mine.kind === 'set' && op.kind === 'set' ? !valueEquals(mine.value, op.value)
+        : mine.kind === 'move' && op.kind === 'move' && (mine.parent !== op.parent || mine.index !== op.index);
+      if (differs) this.overwritten.set(k, op);
+    }
+  }
+
+  private finishReconnectDraft(): void {
+    if (this.overwritten.size && this.options.onOverwrittenRemote) {
+      const other = deserialize(serialize(this.doc));
+      for (const op of this.overwritten.values()) other.applyRemote([{ ...op, time: other.clock.tick() }]);
+      this.options.onOverwrittenRemote(serialize(other));
+    }
+    this.overwritten.clear();
+    this.reconnectDraft = null;
   }
 
   private receive(text: string): void {
@@ -171,9 +248,18 @@ export class LiveSession {
     switch (msg.type) {
       case 'welcome':
         this.you = msg.you as string;
+        if (this.pending) this.reconnectDraft ??= serialize(this.doc);
+        const writable = msg.role === 'owner' || msg.role === 'editor';
+        if (typeof msg.role === 'string') {
+          const refresh = writable !== this.canEdit;
+          if (refresh && !writable) this.blockPending();
+          this.canEdit = writable;
+          this.options.onRole(msg.role, refresh);
+        }
         // Own edits must be newer than everything the room has seen (a loaded file carries no times).
         if (typeof msg.clock === 'number') this.doc.clock.observe({ counter: msg.clock, session: '' });
-        if (this.seq === null) this.seq = msg.seq as number;
+        if (this.seq === null || (typeof msg.room === 'string' && this.room !== msg.room)) this.seq = msg.seq as number;
+        if (typeof msg.room === 'string') this.room = msg.room;
         // Batches sent before the connection dropped may not have arrived: send them again
         // (the core ignores what it already has).
         for (const ops of this.unacked.values()) this.outbox.unshift(...ops);
@@ -185,7 +271,7 @@ export class LiveSession {
         break;
       case 'snapshot': {
         // Too far behind for a list of changes: take the whole file, keep own unsent work.
-        const mine = [...this.outbox];
+        const mine = this.pendingOps();
         this.unsubscribe();
         // A server that knows "rawSnapshot" puts the document itself in the message (no second escaping).
         this.doc = this.options.onSnapshot(typeof msg.snapshot === 'string' ? msg.snapshot : JSON.stringify(msg.snapshot));
@@ -196,13 +282,27 @@ export class LiveSession {
         break;
       }
       case 'ops':
+        this.observeConcurrent(msg.ops as Op[]);
         this.doc.applyRemote(msg.ops as Op[]);
         this.seq = Math.max(this.seq ?? 0, msg.seq as number);
         break;
       case 'ack':
+        for (const op of this.unacked.get(msg.id as number) ?? []) {
+          const key = offlineOpKey(op);
+          if (this.storedOps.delete(key)) this.acknowledgedOps.add(key);
+        }
         this.unacked.delete(msg.id as number);
+        if (Array.isArray(msg.replaced) && msg.replaced.length) {
+          const replaced = msg.replaced as Op[];
+          const draft = this.reconnectDraft ?? serialize(this.doc);
+          this.doc.applyRemote(replaced);
+          this.options.onReplacedPending?.(replaced, draft);
+        }
         this.seq = Math.max(this.seq ?? 0, msg.seq as number);
-        if (!this.pending) this.setState('synced');
+        if (!this.pending) {
+          this.finishReconnectDraft();
+          this.setState('synced');
+        }
         break;
       case 'presence':
         this.options.onPresence(msg.from as string, {
@@ -227,6 +327,9 @@ export class LiveSession {
       case 'approval':
         this.options.onApproval?.(msg as unknown as ApprovalChange);
         break;
+      case 'file-review':
+        this.options.onFileReview?.((msg.review as FileReviewInfo | null) ?? null);
+        break;
       case 'peers':
         this.options.onPeers(msg.peers as Peer[], this.you);
         break;
@@ -241,14 +344,14 @@ export class LiveSession {
         this.canEdit = msg.role === 'owner' || msg.role === 'editor';
         // The server refuses what a viewer sends: unsent changes are dropped.
         if (!this.canEdit) {
-          this.outbox = [];
-          this.unacked.clear();
+          this.blockPending();
           if (this.state === 'sending') this.setState('synced');
         }
-        this.options.onRole(msg.role as string);
+        this.options.onRole(msg.role as string, msg.refresh === true);
         break;
       case 'revoked':
-        this.closed = true;
+        this.blockPending();
+        this.close();
         this.options.onRevoked();
         break;
       case 'signedOut':
@@ -261,7 +364,7 @@ export class LiveSession {
   private flush(): void {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
-    if (this.outbox.length === 0 || this.ws?.readyState !== WebSocket.OPEN || this.you === null) return;
+    if (!this.canEdit || this.outbox.length === 0 || this.ws?.readyState !== WebSocket.OPEN || this.you === null) return;
     const id = ++this.nextBatch;
     const ops = this.outbox;
     this.outbox = [];

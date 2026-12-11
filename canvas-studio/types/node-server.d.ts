@@ -42,6 +42,8 @@ declare module 'node:net' {
     write(data: Uint8Array | string, cb?: (err?: Error) => void): boolean;
     end(data?: Uint8Array | string): this;
     destroy(error?: Error): this;
+    cork(): void;
+    uncork(): void;
     setNoDelay(noDelay?: boolean): this;
     setTimeout(ms: number, cb?: () => void): this;
     setEncoding(encoding: 'utf8'): this;
@@ -94,13 +96,15 @@ declare module 'node:http' {
     statusCode?: number;
   }
   export class ClientRequest extends EventEmitter {
-    end(): this;
+    end(data?: string): this;
     destroy(error?: Error): this;
   }
   export interface RequestOptions {
     method?: string;
     headers?: Record<string, string>;
     timeout?: number;
+    signal?: AbortSignal;
+    ca?: string;
     lookup?: import('node:net').LookupFunction;
   }
   export function request(url: URL, options: RequestOptions, callback: (res: IncomingMessage) => void): ClientRequest;
@@ -140,7 +144,7 @@ declare module 'node:crypto' {
     digest(): Buffer;
   }
   export function createHash(algorithm: 'sha256' | 'sha1' | 'sha512'): Hash;
-  export function createHmac(algorithm: 'sha256', key: Uint8Array | string): Hash;
+  export function createHmac(algorithm: 'sha256' | 'sha1', key: Uint8Array | string): Hash;
 }
 
 declare module 'node:fs' {
@@ -170,10 +174,10 @@ declare module 'node:fs/promises' {
     isDirectory(): boolean;
   }
   export function readFile(path: string): Promise<Buffer>;
-  export function readFile(path: string, encoding: 'utf8'): Promise<string>;
+  export function readFile(path: string | URL, encoding: 'utf8'): Promise<string>;
   export function writeFile(path: string, data: string | Uint8Array): Promise<void>;
   export function appendFile(path: string, data: string | Uint8Array): Promise<void>;
-  export function open(path: string, flags: string): Promise<FileHandle>;
+  export function open(path: string, flags: string, mode?: number): Promise<FileHandle>;
   export function mkdir(path: string, options?: { recursive?: boolean }): Promise<string | undefined>;
   export function mkdtemp(prefix: string): Promise<string>;
   export function rename(from: string, to: string): Promise<void>;

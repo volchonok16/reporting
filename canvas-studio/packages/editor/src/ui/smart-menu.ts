@@ -2,6 +2,7 @@
 // (smart.ts), each with a line saying what exactly it will do.
 
 import { tr } from '#core';
+import { isBoard } from '../board.ts';
 import type { Command } from '../commands.ts';
 import type { Editor } from '../editor.ts';
 import { formatShortcut } from '../keyboard.ts';
@@ -12,7 +13,7 @@ import { fadeAway } from './motion-ui.ts';
 /** Opens the menu next to the ✦ button; returns a function that closes it. */
 export function openSmartMenu(anchor: HTMLElement, place: string, editor: Editor, commands: Map<string, Command>, onClose: () => void): () => void {
   const menu = smartActions(editor);
-  const el = h('div', { class: 'smart-menu', role: 'menu', 'aria-label': tr('Умные действия') });
+  const el = h('div', { class: 'smart-menu', role: 'menu', 'aria-label': tr('Магия') });
   el.append(h('div', { class: 'smart-menu-head' }, sparkles(16), h('span', {}, menu.heading)));
   const items: HTMLButtonElement[] = [];
   for (const a of menu.actions) {
@@ -26,19 +27,23 @@ export function openSmartMenu(anchor: HTMLElement, place: string, editor: Editor
     item.addEventListener('click', () => {
       if (a.ask) return askFirst(a.title, a.ask);
       close();
+      anchor.focus({ preventScroll: true });
       commands.get(a.command)?.run();
     });
     items.push(item);
     el.append(item);
   }
   if (!items.length) el.append(h('p', { class: 'smart-empty' }, menu.empty));
-  el.append(h('p', { class: 'smart-foot' }, tr('«Привести в порядок» работает на этом компьютере. Нейросети уходят только тексты и описание, не файл.')));
+  if (items.length) el.append(h('p', { class: 'smart-foot' }, isBoard(editor.doc)
+    ? tr('Для группировки нейросети отправляется только текст выделенных стикеров.')
+    : tr('«Привести в порядок» работает на этом компьютере. Нейросети уходят только тексты и описание, не файл.')));
 
   // An action that needs a few words: the menu becomes a field with ready wishes.
   function askFirst(title: string, ask: NonNullable<SmartAction['ask']>): void {
     const input = h('input', { class: 'field-input smart-ask-input', type: 'text', placeholder: ask.placeholder, maxlength: 300, 'aria-label': ask.placeholder }) as HTMLInputElement;
     const go = () => {
       close();
+      anchor.focus({ preventScroll: true });
       ask.run(input.value.trim());
     };
     input.addEventListener('keydown', (e) => {
@@ -80,7 +85,7 @@ export function openSmartMenu(anchor: HTMLElement, place: string, editor: Editor
   const clampX = (x: number) => Math.max(8, Math.min(window.innerWidth - mr.width - 8, x));
   const clampY = (y: number) => Math.max(8, Math.min(window.innerHeight - mr.height - 8, y));
   if (place === 'left') {
-    el.style.left = `${r.right + 8}px`;
+    el.style.left = `${clampX(r.right + 8)}px`;
     el.style.top = `${clampY(r.top + r.height / 2 - mr.height / 2)}px`;
   } else {
     el.style.left = `${clampX(r.left + r.width / 2 - mr.width / 2)}px`;

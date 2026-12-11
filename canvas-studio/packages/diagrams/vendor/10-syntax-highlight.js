@@ -404,6 +404,11 @@
     function highlightTreeLine(line) {
         const trimmed = line.trimStart();
         const indent = line.slice(0, line.length - trimmed.length);
+        if (/^@(?:link|связь)(?:\s|$)/iu.test(trimmed)) {
+            return paintExact(line, [{ text: indent }, { text: trimmed, cls: 'hl-keyword' }]);
+        }
+        const id = /\s+\[@(?:id|ид)\s+[\p{L}\p{N}_-]+\]\s*$/iu.exec(trimmed);
+        if (id) return highlightTreeLine(line.slice(0, -id[0].length)) + '<span class="hl-attribute">' + esc(id[0]) + '</span>';
         // Сегменты + guides на отступе (не regex по всей строке — иначе легко съехать)
         const segs = [{ text: indent }];
         appendMetaAwareSegs(segs, trimmed, null);

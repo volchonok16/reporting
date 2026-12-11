@@ -13,6 +13,12 @@ interface Preset {
   height: number;
 }
 
+export const DESKTOP_FRAME_SIZE = { width: 1440, height: 1024 };
+
+function desktopPreset(): Preset {
+  return { name: tr('Монитор'), ...DESKTOP_FRAME_SIZE };
+}
+
 const GROUPS = (): { label: string; icon: string; presets: Preset[] }[] => [
   {
     label: tr('Телефон'),
@@ -38,7 +44,7 @@ const GROUPS = (): { label: string; icon: string; presets: Preset[] }[] => [
     icon: 'desktop',
     presets: [
       { name: 'MacBook Air', width: 1280, height: 832 },
-      { name: tr('Монитор'), width: 1440, height: 1024 },
+      desktopPreset(),
       { name: 'Full HD', width: 1920, height: 1080 },
     ],
   },
@@ -114,6 +120,10 @@ export class FramePresets {
     }
     this.el.replaceChildren(...parts);
     this.place();
+  }
+
+  insertDesktopFrame(): void {
+    if (!this.editor.doc.readOnly) this.put(desktopPreset());
   }
 
   /** A frame of the size in the middle of the view, selected, and the view fitted to it. */

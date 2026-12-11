@@ -1,12 +1,13 @@
-// The zoom percentage you can type into, as in Figma: a click turns the label
-// into a field with the number selected; Enter (or leaving the field) applies
-// it, Esc keeps the zoom as it was. "150", "150%", "37,5" are all understood.
-
+// The workspace zoom menu and editable percentage.
+import { tr } from '#core';
+import { ContextMenu, type MenuItem } from './context-menu.ts';
 import { h } from './dom.ts';
 
 /** Makes `label` editable: `current` — the zoom now (1 = 100 %), `apply` — sets one. */
-export function editableZoom(label: HTMLButtonElement, current: () => number, apply: (zoom: number) => void): void {
-  label.addEventListener('click', () => {
+export function editableZoom(label: HTMLButtonElement, current: () => number, apply: (zoom: number) => void, fit: () => void): void {
+  const menu = new ContextMenu(document.body);
+  label.setAttribute('aria-haspopup', 'menu');
+  const edit = () => {
     if (label.hidden) return;
     const input = h('input', {
       class: 'zoom-input',
@@ -44,5 +45,17 @@ export function editableZoom(label: HTMLButtonElement, current: () => number, ap
     label.after(input);
     input.focus();
     input.select();
+  };
+  label.addEventListener('click', () => {
+    const bounds = label.getBoundingClientRect();
+    const presets = [25, 50, 100, 200].map((percent): MenuItem => ({
+      kind: 'action', label: percent + '%', checked: Math.round(current() * 100) === percent, run: () => apply(percent / 100),
+    }));
+    menu.open(bounds.left, bounds.bottom + 4, [
+      { kind: 'action', label: tr('Вписать в экран'), run: fit },
+      { kind: 'action', label: tr('Ввести масштаб…'), run: edit },
+      { kind: 'separator' },
+      ...presets,
+    ]);
   });
 }

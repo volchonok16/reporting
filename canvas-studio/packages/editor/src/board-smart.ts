@@ -1,6 +1,5 @@
 // Sorting stickies on a board (BUG-071, instead of ✦ of FEAT-086): the
-// selected stickies go into named sections — one per colour, author or number
-// of votes; a list of lines becomes stickies. Rules, no AI; one step to undo.
+// selected stickies go into named sections by colour, author, tag or vote count; a list of lines becomes stickies. Rules, no AI; one step to undo.
 
 import { hexToColor, plural, solid, tr, type NodeId } from '#core';
 
@@ -8,16 +7,24 @@ const n = (count: number, one: string, few: string, many: string) => `${count} $
 import { boardTextOf, roleOf, worldBox } from '#components';
 import type { Point } from '#geometry';
 import { createSticky, STICKY_COLORS, votesOf } from './board.ts';
+import { selectedStickies } from './board-actions.ts';
 import type { Editor } from './editor.ts';
 
 const GAP = 24;
+const LIST_STICKY_SIZE = 200;
+const LIST_BATCH_SIZE = 200;
+const listColumns = (count: number) => Math.max(1, Math.min(6, Math.ceil(Math.sqrt(count))));
 /** Room inside a section around its stickies; more at the top, under the section's name. */
 const PAD = 40;
 const PAD_TOP = 72;
 
-/** The selected stickies (sorting never touches what is not selected). */
-function selectedStickies(editor: Editor): NodeId[] {
-  return editor.topLevelSelection().filter((id) => roleOf(editor.doc, id)?.kind === 'STICKY');
+export function stickyTopicText(editor: Editor, id: NodeId): string {
+  const layer = boardTextOf(editor.doc, id);
+  return layer ? editor.doc.get(layer, 'characters').trim() : '';
+}
+
+export function topicStickies(editor: Editor): NodeId[] {
+  return selectedStickies(editor).filter((id) => stickyTopicText(editor, id));
 }
 
 /** Reading order: rows by top, then left. */
@@ -51,13 +58,25 @@ function voteCounts(editor: Editor): Map<NodeId, number> {
   return new Map([...votesOf(d, v.id, editor.boardPrefs.voter).entries()].map(([id, n]) => [id, n.total]));
 }
 
-export type SortBy = 'color' | 'author' | 'votes';
+export type SortBy = 'color' | 'author' | 'tag' | 'votes';
+
+function tagOf(editor: Editor, id: NodeId): string {
+  const match = /(?:^|[^\p{L}\p{M}\p{N}_#])#([\p{L}\p{N}_][\p{L}\p{M}\p{N}_-]*)/u.exec(stickyTopicText(editor, id));
+  return match?.[1]?.normalize('NFC').toLowerCase() ?? '';
+}
 
 /** Groups of the selected stickies with the names their sections get, biggest (or most voted) first. */
 function groupsFor(editor: Editor, by: SortBy): { name: string; ids: NodeId[] }[] {
   const ids = readingOrder(editor, selectedStickies(editor));
   const votes = by === 'votes' ? voteCounts(editor) : null;
-  const key = (id: NodeId) => (by === 'color' ? colorOf(editor, id) : by === 'author' ? authorOf(editor, id) : String(votes!.get(id) ?? 0));
+  const key = (id: NodeId) => {
+    switch (by) {
+      case 'color': return colorOf(editor, id);
+      case 'author': return authorOf(editor, id);
+      case 'tag': return tagOf(editor, id);
+      case 'votes': return String(votes?.get(id) ?? 0);
+    }
+  };
   const groups = new Map<string, NodeId[]>();
   for (const id of ids) {
     const k = key(id);
@@ -67,6 +86,7 @@ function groupsFor(editor: Editor, by: SortBy): { name: string; ids: NodeId[] }[
   const name = (k: string) => {
     if (by === 'color') return STICKY_COLORS.find((c) => c.hex.toUpperCase() === k)?.name ?? tr('Другой цвет');
     if (by === 'author') return k || tr('Без автора');
+    if (by === 'tag') return k ? `#${k}` : tr('Без тега');
     return Number(k) === 0 ? tr('Без голосов') : n(Number(k), 'голос', 'голоса', 'голосов');
   };
   const list = [...groups.entries()].map(([k, g]) => ({ k, name: name(k), ids: g }));
@@ -84,6 +104,8 @@ export function sortOptions(editor: Editor): { by: SortBy; label: string; groups
   if (colors >= 2) out.push({ by: 'color', label: tr('По цвету: {0}', n(colors, 'раздел', 'раздела', 'разделов')), groups: colors });
   const authors = groupsFor(editor, 'author').length;
   if (authors >= 2) out.push({ by: 'author', label: tr('По автору: {0}', n(authors, 'раздел', 'раздела', 'разделов')), groups: authors });
+  const tags = groupsFor(editor, 'tag').length;
+  if (tags >= 2) out.push({ by: 'tag', label: tr('По тегу: {0}', n(tags, 'раздел', 'раздела', 'разделов')), groups: tags });
   if (voteCounts(editor).size > 0) {
     const v = groupsFor(editor, 'votes').length;
     if (v >= 2) out.push({ by: 'votes', label: tr('По голосам: {0}', n(v, 'раздел', 'раздела', 'разделов')), groups: v });
@@ -93,20 +115,23 @@ export function sortOptions(editor: Editor): { by: SortBy; label: string; groups
 
 /**
  * Sorts the selected stickies into sections side by side, one per colour,
- * author or number of votes, each named so: where they were, from the top
+ * author, tag or vote count, each named so: where they were, from the top
  * left of the selection. One step to undo; the new sections end up selected.
  */
 export function sortIntoSections(editor: Editor, by: SortBy): void {
-  const groups = groupsFor(editor, by);
-  if (groups.length < 2) return;
+  const labels = { color: tr('Упорядочить по цвету'), author: tr('Упорядочить по автору'), tag: tr('Упорядочить по тегу'), votes: tr('Упорядочить по голосам') };
+  arrangeStickyGroups(editor, groupsFor(editor, by), labels[by]);
+}
+
+export function arrangeStickyGroups(editor: Editor, groups: { name: string; ids: NodeId[] }[], label: string): void {
+  if (groups.length < 2 || editor.doc.readOnly) return;
   const d = editor.doc;
   const all = groups.flatMap((g) => g.ids);
   const boxes = all.map((id) => worldBox(d, id));
   const start = { x: Math.min(...boxes.map((b) => b.x)), y: Math.min(...boxes.map((b) => b.y)) };
   const cell = { w: Math.max(...boxes.map((b) => b.width)), h: Math.max(...boxes.map((b) => b.height)) };
   const made: NodeId[] = [];
-  const labels = { color: tr('Упорядочить по цвету'), author: tr('Упорядочить по автору'), votes: tr('Упорядочить по голосам') };
-  editor.commit(labels[by], (tx) => {
+  editor.commit(label, (tx) => {
     let x = start.x;
     for (const g of groups) {
       const cols = Math.max(1, Math.min(3, Math.ceil(Math.sqrt(g.ids.length))));
@@ -133,14 +158,13 @@ export function linesOf(text: string): string[] {
   return text
     .split(/\r?\n/)
     .map((l) => l.replace(/^\s*(?:[-*•–—]|\d+[.)])\s+/, '').trim())
-    .filter(Boolean)
-    .slice(0, 200);
+    .filter(Boolean);
 }
 
 /** Puts one sticky per line in a grid around a page point; returns them. */
 export function stickiesFromLines(editor: Editor, lines: string[], center: Point): NodeId[] {
-  const size = 200;
-  const cols = Math.max(1, Math.min(6, Math.ceil(Math.sqrt(lines.length))));
+  const size = LIST_STICKY_SIZE;
+  const cols = listColumns(lines.length);
   const rows = Math.ceil(lines.length / cols);
   const x0 = center.x - (cols * (size + GAP)) / 2;
   const y0 = center.y - (rows * (size + GAP)) / 2;
@@ -159,6 +183,32 @@ export function stickiesFromLines(editor: Editor, lines: string[], center: Point
   return made;
 }
 
+/** Large lists are accepted explicitly and laid out in non-overlapping batches. */
+export async function insertStickyList(editor: Editor, lines: string[], center: Point): Promise<void> {
+  const doc = editor.doc;
+  const page = editor.pageId;
+  if (lines.length > LIST_BATCH_SIZE) {
+    const { askConfirm } = await import('./ui/dialog.ts');
+    if (!(await askConfirm({
+      title: tr('Вставить большой список?'),
+      message: tr('Будет создано стикеров: {0}. Список будет разбит на группы до {1} стикеров, каждую можно отменить отдельно.', lines.length, LIST_BATCH_SIZE),
+      confirm: tr('Вставить все'),
+    }))) return;
+  }
+  let y = center.y;
+  const made: NodeId[] = [];
+  for (let i = 0; i < lines.length; i += LIST_BATCH_SIZE) {
+    if (editor.doc !== doc || editor.pageId !== page || doc.readOnly) return;
+    const batch = lines.slice(i, i + LIST_BATCH_SIZE);
+    const height = Math.ceil(batch.length / listColumns(batch.length)) * (LIST_STICKY_SIZE + GAP);
+    if (i === 0) y -= height / 2;
+    made.push(...stickiesFromLines(editor, batch, { x: center.x, y: y + height / 2 }));
+    y += height + GAP;
+    if (i + LIST_BATCH_SIZE < lines.length) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+  if (made.length) editor.setSelection(made);
+}
+
 /** A selected text of several lines becomes stickies next to it. */
 export function textToStickies(editor: Editor): void {
   const d = editor.doc;
@@ -167,6 +217,8 @@ export function textToStickies(editor: Editor): void {
   const lines = linesOf(d.get(only, 'characters'));
   if (lines.length === 0) return;
   const b = worldBox(d, only);
-  const cols = Math.max(1, Math.min(6, Math.ceil(Math.sqrt(lines.length))));
-  stickiesFromLines(editor, lines, { x: b.x + b.width + 80 + (cols * 224) / 2, y: b.y + (Math.ceil(lines.length / cols) * 224) / 2 });
+  const firstBatch = Math.min(lines.length, LIST_BATCH_SIZE);
+  const cols = listColumns(firstBatch);
+  const pitch = LIST_STICKY_SIZE + GAP;
+  void insertStickyList(editor, lines, { x: b.x + b.width + 80 + (cols * pitch) / 2, y: b.y + (Math.ceil(firstBatch / cols) * pitch) / 2 });
 }

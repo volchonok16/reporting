@@ -5,8 +5,8 @@ import { tr } from '#core';
 import { removeBackgroundFromBytes } from '../remove-bg.ts';
 import { base64ToBytes, isGradient, rgba, type Color, type Document, type GradientPaint, type ImageFilters, type ImagePaint, type ImageScaleMode, type Paint, type PatternPaint, type Transaction } from '#core';
 import { pickImageFiles, readImageFile } from '../images.ts';
-import { h, icon } from './dom.ts';
-import { ColorField, MIXED, NumberField, SelectField, type Field } from './fields.ts';
+import { h, icon, panelAction } from './dom.ts';
+import { ColorField, MIXED, NumberField, SelectField, type ColorFieldOptions, type Field } from './fields.ts';
 
 type PaintType = Paint['type'];
 
@@ -24,8 +24,10 @@ export interface PaintHost {
   gradient: { selected(): number | null; select(stop: number): void };
   /** Wraps the colour field of a solid paint (e.g. with a "bind variable" control). */
   wrapColor?(field: Field): HTMLElement;
+  createColorVariable?: () => void;
   /** The same for the colour of a gradient stop. */
   wrapStop?(field: Field, stop: number): HTMLElement;
+  replaceUses?(paint: ImagePaint): void;
   /** Opens "Crop picture" (layers only). */
   crop?(): void;
   /** Opens "Erase with a brush" (layers only). */
@@ -42,16 +44,29 @@ const TYPE_CHOICES: { value: PaintType; label: string }[] = [
   { value: 'GRADIENT_RADIAL', label: tr('Радиальный градиент') },
   { value: 'GRADIENT_ANGULAR', label: tr('Угловой градиент') },
   { value: 'GRADIENT_DIAMOND', label: tr('Ромбовидный градиент') },
-  { value: 'IMAGE', label: tr('Изображение или видео') },
+  { value: 'IMAGE', label: tr('Изображение / видео') },
   { value: 'PATTERN', label: tr('Узор') },
 ];
 
-const SCALE_CHOICES: { value: ImageScaleMode; label: string }[] = [
-  { value: 'FILL', label: tr('Заполнить') },
-  { value: 'FIT', label: tr('Вписать') },
-  { value: 'STRETCH', label: tr('Растянуть') },
-  { value: 'TILE', label: tr('Плиткой') },
-];
+const SCALE_MODES: Record<ImageScaleMode, { label: string; description: string }> = {
+  FILL: {
+    label: tr('Заполнить слой'),
+    description: tr('Картинка покрывает весь слой с сохранением пропорций. Выступающие края скрываются.'),
+  },
+  FIT: {
+    label: tr('Вписать целиком'),
+    description: tr('Картинка вписывается в ширину и высоту слоя с сохранением пропорций. Могут остаться поля. Круглая форма может скрыть углы картинки.'),
+  },
+  STRETCH: {
+    label: tr('Растянуть по слою'),
+    description: tr('Ширина и высота картинки подгоняются под размер слоя. Пропорции могут измениться.'),
+  },
+  TILE: {
+    label: tr('Повторить плиткой'),
+    description: tr('Картинка повторяется внутри слоя. Размер плитки задаётся в процентах от исходного размера картинки.'),
+  },
+};
+const SCALE_CHOICES = (Object.keys(SCALE_MODES) as ImageScaleMode[]).map((value) => ({ value, label: SCALE_MODES[value].label }));
 
 /** Main colour of any paint: used when switching types so the look carries over. */
 function mainColor(paint: Paint): Color {
@@ -185,6 +200,11 @@ function imagePrompt(host: PaintHost, previous: Paint, cancel: () => void): HTML
  * Builds the controls of one paint: a header row (type, visibility, remove) and
  * the body for that type. Returns the elements to append.
  */
+export function buildSolidPaintBody(options: ColorFieldOptions, wrap?: (field: ColorField) => HTMLElement): HTMLElement {
+  const field = new ColorField(options);
+  return h('div', { class: 'paint-body' }, wrap ? wrap(field) : field.el);
+}
+
 export function buildPaintItem(host: PaintHost, paint: Paint, title: string): HTMLElement {
   const read = () => host.read();
   const typeField = host.add(
@@ -212,29 +232,30 @@ export function buildPaintItem(host: PaintHost, paint: Paint, title: string): HT
   const remove = h('button', { class: 'icon-button', type: 'button', title: tr('Удалить'), 'aria-label': tr('Удалить'), onclick: () => host.write(null) }, icon('minus'));
   const item = h('div', { class: `paint-item${paint.visible ? '' : ' muted'}` }, h('div', { class: 'paint-row' }, typeField.el, visible, remove));
   // The body of the paint; replaced by the file prompt while an image is being chosen.
-  const content = h('div', { class: 'paint-body' });
-  item.append(content);
-
-  if (paint.type === 'SOLID') {
-    const color = host.add(
-      new ColorField({
+  const content = paint.type === 'SOLID'
+    ? buildSolidPaintBody({
         title,
+        createVariable: host.createColorVariable,
         read: () => {
           const p = read();
-          return p && p.type === 'SOLID' ? { color: p.color, opacity: p.opacity } : null;
+          return p?.type === 'SOLID' ? { color: { ...p.color, a: 1 }, opacity: p.color.a * p.opacity } : null;
         },
         write: (c, opacity) => {
           const p = read();
           if (p && p.type === 'SOLID') host.write({ ...p, color: { ...c, a: 1 }, opacity });
         },
-      }),
-    );
-    content.append(host.wrapColor ? host.wrapColor(color) : color.el);
-  } else if (paint.type === 'IMAGE') {
+      }, (field) => {
+        host.add(field);
+        return host.wrapColor ? host.wrapColor(field) : field.el;
+      })
+    : h('div', { class: 'paint-body' });
+  item.append(content);
+
+  if (paint.type === 'IMAGE') {
     content.append(buildImage(host, paint, title));
   } else if (paint.type === 'PATTERN') {
     content.append(buildPattern(host, title));
-  } else {
+  } else if (paint.type !== 'SOLID') {
     content.append(buildGradient(host, paint, title));
   }
   const shown = [...content.childNodes];
@@ -278,25 +299,25 @@ function buildGradient(host: PaintHost, paint: GradientPaint, title: string): HT
       {
         class: 'text-button',
         type: 'button',
-        title: tr('Поменять цвета местами'),
+        title: tr('Развернуть порядок цветов градиента'),
         onclick: () => {
           const p = read();
           if (p) host.write({ ...p, stops: p.stops.map((s) => ({ ...s, position: Math.round((1 - s.position) * 1000) / 1000 })).reverse() });
         },
       },
-      h('span', {}, tr('Развернуть')),
+      h('span', {}, tr('Развернуть градиент')),
     ),
   );
   body.append(controls);
 
-  body.append(h('div', { class: 'subsection-title' }, tr('Точки')));
+  body.append(h('div', { class: 'subsection-title' }, tr('Цветовые точки')));
   // Listed by position, so the rows read left to right like the preview strip.
   const order = paint.stops.map((stop, index) => ({ stop, index })).sort((a, b) => a.stop.position - b.stop.position);
   order.forEach(({ index }) => {
     const position = host.add(
       new NumberField({
         label: '',
-        title: tr('Положение точки, %'),
+        title: tr('Положение цвета вдоль градиента, от 0 до 100%'),
         suffix: '%',
         min: 0,
         max: 100,
@@ -539,17 +560,43 @@ function buildImage(host: PaintHost, paint: ImagePaint, title: string): HTMLElem
     if (e.key === 'Enter') replace();
     e.stopPropagation();
   });
+  const original = (p: ImagePaint) => p.crop && host.doc.store.blobs.has(p.crop.source) ? p.crop.source : null;
+  const restore = (p: ImagePaint, imageHash: string): ImagePaint => {
+    const { crop: _crop, ...rest } = p;
+    return { ...rest, imageHash };
+  };
   const mode = host.add(
     new SelectField<ImageScaleMode>(
-      tr('{0}: размещение изображения', title),
+      tr('{0}: картинка внутри слоя', title),
       SCALE_CHOICES,
       () => read()?.scaleMode ?? null,
       (scaleMode) => {
         const p = read();
-        if (p) host.write({ ...p, scaleMode });
+        if (!p) return;
+        const source = scaleMode === 'FIT' ? original(p) : null;
+        host.write({ ...(source ? restore(p, source) : p), scaleMode });
       },
     ),
   );
+  const modeDetail = h('p', { class: 'hint small' });
+  const restoreCrop = panelAction(tr('Снять обрезку'), 'undo', () => {
+    const p = read();
+    const source = p && original(p);
+    if (p && source) host.write(restore(p, source));
+  });
+  const cropDetail = h('div', { class: 'panel-actions' },
+    h('p', { class: 'hint small' }, tr('К картинке применена ручная обрезка. Снятие обрезки сохраняет размер слоя.')),
+    restoreCrop,
+  );
+  host.add({
+    el: modeDetail,
+    refresh: () => {
+      const p = read();
+      modeDetail.textContent = p ? SCALE_MODES[p.scaleMode].description : '';
+      cropDetail.hidden = !p || !p.crop;
+      restoreCrop.hidden = !p || !original(p);
+    },
+  }).refresh();
   const opacity = host.add(
     new NumberField({
       label: tr('Непрозр.'),
@@ -569,12 +616,12 @@ function buildImage(host: PaintHost, paint: ImagePaint, title: string): HTMLElem
       },
     }),
   );
-  const side = h('div', { class: 'image-controls' }, mode.el, opacity.el);
+  const side = h('div', { class: 'image-controls' }, opacity.el);
   if (paint.scaleMode === 'TILE') {
     side.append(
       host.add(
         new NumberField({
-          label: tr('Масштаб'),
+          label: tr('Размер плитки'),
           title: tr('Размер плитки относительно исходного размера картинки'),
           suffix: '%',
           min: 1,
@@ -609,12 +656,34 @@ function buildImage(host: PaintHost, paint: ImagePaint, title: string): HTMLElem
     },
     icon('rotate'),
   );
-  side.append(rotate);
-  const removeBg = h('button', { class: 'text-button wide', type: 'button', title: tr('Однотонный фон уходит сразу, а для фото откроется окно, где вырезку можно поправить кистями «Оставить» и «Убрать». Картинка никуда не загружается.') }, h('span', {}, tr('Удалить фон')));
-  removeBg.addEventListener('click', () => (host.removeBg ? host.removeBg() : void removeBackground(host, removeBg)));
-  const crop = host.crop ? h('button', { class: 'text-button wide', type: 'button', onclick: () => host.crop?.() }, h('span', {}, tr('Обрезать…'))) : null;
-  const erase = host.erase ? h('button', { class: 'text-button wide', type: 'button', title: tr('Стереть часть картинки кистью — мягкой или рваной; стёртое можно вернуть'), onclick: () => host.erase?.() }, h('span', {}, tr('Стереть кистью…'))) : null;
-  body.append(h('div', { class: 'image-row' }, thumb, side), h('div', { class: 'image-actions' }, h('button', { class: 'text-button wide', type: 'button', onclick: replace }, h('span', {}, tr('Заменить изображение…'))), crop, erase, removeBg), buildAdjustments(host, read));
+  side.prepend(rotate);
+  const removeBg = panelAction(tr('Удалить фон'), 'scissors', () => {
+    if (host.removeBg) host.removeBg();
+    else void removeBackground(host, removeBg);
+  }, { title: tr('Однотонный фон уходит сразу, а для фото откроется окно, где вырезку можно поправить кистями «Оставить» и «Убрать». Картинка никуда не загружается.') });
+  const crop = host.crop ? panelAction(tr('Обрезать изображение…'), 'clip', () => host.crop?.()) : null;
+  const erase = host.erase
+    ? h('div', { class: 'image-erase' },
+      panelAction(tr('Стереть кистью…'), 'eraser', () => host.erase?.(), { featured: true }),
+      h('p', { class: 'hint small' }, tr('Удаляйте и восстанавливайте участки фото кистями с разными краями.')))
+    : null;
+  body.append(
+    h('div', { class: 'image-row' }, thumb, side),
+    h('div', { class: 'subsection-title' }, tr('Картинка внутри слоя')),
+    mode.el,
+    modeDetail,
+    cropDetail,
+  );
+  if (erase) body.append(erase);
+  const replaceUses = host.replaceUses && !host.doc.store.blobs.get(paint.imageHash)?.mime.startsWith('video/')
+    ? panelAction(tr('Заменить в нескольких слоях…'), 'image', () => {
+      const p = read();
+      if (p) host.replaceUses?.(p);
+    }) : null;
+  body.append(
+    h('div', { class: 'panel-actions' }, panelAction(tr('Заменить изображение…'), 'image', replace), replaceUses, crop, removeBg),
+    buildAdjustments(host, read),
+  );
   return body;
 }
 
@@ -715,16 +784,21 @@ function buildPattern(host: PaintHost, title: string): HTMLElement {
   return h(
     'div',
     { class: 'pattern-editor' },
+    h('div', { class: 'subsection-title' }, tr('Какой слой повторять')),
     source.el,
     empty,
-    h('div', { class: 'grid-2' }, tile.el, align.el),
+    h('div', { class: 'subsection-title' }, tr('Плитки внутри слоя')),
+    h('div', { class: 'grid-2' },
+      h('div', { class: 'pattern-field' }, h('span', { class: 'hint small' }, tr('Раскладка')), tile.el),
+      h('div', { class: 'pattern-field' }, h('span', { class: 'hint small' }, tr('Выравнивание по X')), align.el),
+    ),
     h(
       'div',
       { class: 'grid-2' },
-      num(tr('Масштаб'), tr('Размер плитки относительно источника'), (p) => p.scale, (p, v) => ({ ...p, scale: v }), 1),
+      num(tr('Размер плитки'), tr('Размер плитки относительно источника'), (p) => p.scale, (p, v) => ({ ...p, scale: v }), 1),
       num(tr('Непрозр.'), tr('Непрозрачность узора'), (p) => p.opacity, (p, v) => ({ ...p, opacity: Math.min(1, v) }), 0),
-      num(tr('Промежуток X'), tr('Расстояние между плитками по горизонтали, доля ширины плитки'), (p) => p.spacing.x, (p, v) => ({ ...p, spacing: { ...p.spacing, x: v } }), 0),
-      num(tr('Промежуток Y'), tr('Расстояние между плитками по вертикали, доля высоты плитки'), (p) => p.spacing.y, (p, v) => ({ ...p, spacing: { ...p.spacing, y: v } }), 0),
+      num(tr('Зазор X'), tr('Расстояние между плитками по горизонтали, доля ширины плитки'), (p) => p.spacing.x, (p, v) => ({ ...p, spacing: { ...p.spacing, x: v } }), 0),
+      num(tr('Зазор Y'), tr('Расстояние между плитками по вертикали, доля высоты плитки'), (p) => p.spacing.y, (p, v) => ({ ...p, spacing: { ...p.spacing, y: v } }), 0),
     ),
   );
 }

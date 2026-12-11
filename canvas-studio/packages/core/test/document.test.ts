@@ -344,10 +344,23 @@ test('restoring a version: the whole file or one frame, as operations that other
   assert.equal(b.get(f1, 'width'), 300);
   assert.equal(b.store.isAlive(inner), false);
 
+  // Restore a deleted frame without rolling back a new edit to its neighbour.
+  b.transact((tx) => { tx.delete(f1); tx.set(f2, 'width', 420); });
+  b.transact((tx) => restoreVersion(tx, b, version, [f1], page), { label: 'Вернуть фрейм' });
+  assert.equal(b.store.isAlive(f1), true);
+  assert.equal(b.store.isAlive(inner), true);
+  assert.equal(b.get(f2, 'width'), 420);
+  const neighbour = b.transact((tx) => {
+    tx.delete(inner);
+    return tx.create('RECTANGLE', f1, { name: 'Новая кнопка', width: 51 });
+  });
+  b.transact((tx) => restoreVersion(tx, b, version, [inner], page));
+  assert.equal(b.parent(inner), f1);
+  assert.equal(b.get(neighbour, 'width'), 51);
+
   // The whole version: exactly as saved (the new frame goes).
   b.transact((tx) => restoreVersion(tx, b, version, null, page), { label: 'Восстановить версию' });
   assert.deepEqual(shape(b), saved);
-  void f2;
 });
 
 test('export scale typed as in Figma: 2x, 0,5x, 512w, 300h', async () => {

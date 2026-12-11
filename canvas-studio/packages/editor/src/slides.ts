@@ -4,9 +4,12 @@
 // «Тема/…» that every layout is bound to, so another theme restyles all slides),
 // ready layouts, the slide's notes and transition, and the show.
 
-import { cloneValue, Document, hexToColor, solid, TEXT_STYLE_KEYS, tr, type Color, type NodeId, type NodeProps, type SlideInfo, type TextRun, type Transaction } from '#core';
+import { base64ToBytes, cloneValue, Document, hexToColor, isGradient, solid, TEXT_STYLE_KEYS, tr, type ChangeSet, type Color, type NodeId, type NodeProps, type SlideInfo, type SlideTheme, type TextRun, type TextRunStyle, type Transaction } from '#core';
+import { copySubtree, pasteSubtree, type ClipNode } from './clipboard.ts';
 import { styleUsers } from '#components';
-import { scaleNode } from '#layout';
+import { apply, invert } from '#geometry';
+import { applyRunStyle, scaleNode, textStyleOf, type TextMeasurer } from '#layout';
+import type { DraftSlide } from '../../core/src/ai-actions.ts';
 import type { Editor } from './editor.ts';
 
 export const SLIDE_W = 1920;
@@ -23,6 +26,109 @@ export function isSlides(doc: Document): boolean {
 /** The slides of a page in their order: its top-level frames. */
 export function slideIds(doc: Document, page: NodeId): NodeId[] {
   return doc.children(page).filter((id) => doc.type(id) === 'FRAME');
+}
+
+/** Finds an unambiguous counterpart by name and type, or by text style. */
+export function slideLayerTargets(editor: Editor, source: NodeId, sourceSlide: NodeId, kind: 'geometry' | 'appearance'): { slide: NodeId; layer: NodeId; page: NodeId; index: number }[] {
+  const d = editor.doc;
+  if (!d.store.isAlive(source) || !d.store.isAlive(sourceSlide) || !d.store.ancestors(source).includes(sourceSlide)) return [];
+  const name = d.get(source, 'name').trim();
+  if (!name) return [];
+  const type = d.type(source);
+  const textStyle = type === 'TEXT' ? d.get(source, 'textStyleId') : null;
+  return d.pages().flatMap((page) => slideIds(d, page).flatMap((slide, index) => {
+    if (slide === sourceSlide || d.get(slide, 'locked') || !d.get(slide, 'visible')) return [];
+    const matching: NodeId[] = [];
+    const styled: NodeId[] = [];
+    d.store.walk(slide, (id) => {
+      if (!d.get(id, 'visible')) return false;
+      if (d.type(id) === type) {
+        if (d.get(id, 'name').trim() === name) matching.push(id);
+        if (textStyle && d.get(id, 'textStyleId') === textStyle) styled.push(id);
+      }
+      if (d.get(id, 'locked') || d.type(id) === 'INSTANCE') return false;
+    });
+    const candidates = matching.length ? matching : styled;
+    const layer = candidates.length === 1 ? candidates[0] : undefined;
+    if (!layer || !editor.canTransform(layer)) return [];
+    if (kind === 'geometry' && editor.inAutoLayoutParent(layer) && d.get(layer, 'positioning') !== 'ABSOLUTE') return [];
+    return [{ slide, layer, page, index }];
+  }));
+}
+
+export function applySlideAlignment(
+  editor: Editor,
+  tx: Transaction,
+  source: NodeId,
+  sourceSlide: NodeId,
+  targets: ReturnType<typeof slideLayerTargets>,
+  options: { position: boolean; size: boolean },
+): void {
+  const d = editor.doc;
+  const sourceInverse = invert(editor.scene.world(sourceSlide));
+  if (!sourceInverse) return;
+  const slidePoint = apply(sourceInverse, apply(editor.scene.world(source), { x: 0, y: 0 }));
+  const width = d.get(source, 'width');
+  const height = d.get(source, 'height');
+  for (const { slide, layer } of targets) {
+    if (options.position) {
+      const parent = d.parent(layer);
+      const parentInverse = parent && invert(editor.scene.world(parent));
+      if (parentInverse) {
+        const point = apply(parentInverse, apply(editor.scene.world(slide), slidePoint));
+        tx.update(layer, { x: Math.round(point.x * 100) / 100, y: Math.round(point.y * 100) / 100 });
+      }
+    }
+    if (options.size && (d.get(layer, 'width') !== width || d.get(layer, 'height') !== height)) {
+      editor.applySize(tx, layer, width, height, true, true);
+    }
+  }
+}
+
+const isColorFill = (paint: NodeProps['fills'][number]) => paint.type === 'SOLID' || isGradient(paint);
+
+export function slideColorFills(doc: Document, source: NodeId): NodeProps['fills'] {
+  return doc.get(source, 'fills').filter(isColorFill);
+}
+
+export function applySlideAppearance(
+  doc: Document,
+  tx: Transaction,
+  source: NodeId,
+  targets: ReturnType<typeof slideLayerTargets>,
+  options: { typography: boolean; color: boolean },
+): void {
+  const colors = options.color ? slideColorFills(doc, source) : [];
+  const typography = options.typography ? Object.fromEntries(TEXT_STYLE_KEYS.map((key) => [key, doc.get(source, key)])) : {};
+  for (const { layer } of targets) {
+    if (options.typography) tx.update(layer, typography);
+    if (colors.length) {
+      // Keep picture and pattern fills. Replace the color fills at the first one's position.
+      const current = doc.get(layer, 'fills');
+      const firstColor = current.findIndex(isColorFill);
+      const fills: NodeProps['fills'] = current.filter((paint) => !isColorFill(paint));
+      fills.splice(Math.max(0, firstColor), 0, ...colors);
+      tx.set(layer, 'fills', fills);
+    }
+    const bindings = doc.get(layer, 'boundVariables');
+    if (bindings) {
+      const remaining = Object.entries(bindings).filter(([field]) =>
+        !Object.hasOwn(typography, field) && !(colors.length && field.startsWith('fills/')));
+      if (remaining.length !== Object.keys(bindings).length) {
+        tx.set(layer, 'boundVariables', remaining.length ? Object.fromEntries(remaining) : null);
+      }
+    }
+    if (doc.type(layer) === 'TEXT') {
+      const clear: TextRunStyle = {};
+      if (options.typography) Object.assign(clear, {
+        fontFamily: undefined, fontWeight: undefined, italic: undefined, fontSize: undefined,
+        textDecoration: undefined, letterSpacing: undefined,
+      });
+      if (colors.length) clear.fills = undefined;
+      tx.set(layer, 'textRuns', applyRunStyle(doc.get(layer, 'textRuns'), doc.get(layer, 'characters').length, 0,
+        doc.get(layer, 'characters').length, clear));
+    }
+  }
 }
 
 export function slideInfo(doc: Document, id: NodeId): SlideInfo {
@@ -81,21 +187,19 @@ export function gridBounds(count: number, size: SlideSize): { x: number; y: numb
  * on the canvas takes the place it was dropped on, others close up; new, deleted
  * and reordered slides move into place.
  */
-export function arrangeSlides(doc: Document, tx: Transaction, page: NodeId, force = false): void {
+export function arrangeSlides(doc: Document, tx: Transaction, page: NodeId, force = false, changes: ChangeSet = tx.changes): void {
+  if (!force && !affectsSlideGrid(doc, page, changes)) return;
   let slides = slideIds(doc, page);
-  const size = slideSize(doc, page);
-  const changes = tx.changes;
-  const touched = slides.some((id) => {
-    const keys = changes.updated.get(id);
-    return !!keys && (keys.has('x') || keys.has('y') || keys.has('width') || keys.has('height'));
-  });
-  if (!force && !changes.structural && !touched) return;
+  const size = slides[0] ? { w: doc.get(slides[0], 'width'), h: doc.get(slides[0], 'height') } : BASE;
   const off = (id: NodeId, i: number) => {
     const at = gridPlace(i, size);
     return Math.abs(doc.get(id, 'x') - at.x) > 1 || Math.abs(doc.get(id, 'y') - at.y) > 1;
   };
   // One slide away from its place (dragged on the canvas): it goes where it was dropped.
-  const dragged = slides.filter((id, i) => off(id, i) && !changes.created.has(id));
+  const dragged = slides.filter((id, i) => {
+    const keys = changes.updated.get(id);
+    return !changes.created.has(id) && (keys?.has('x') || keys?.has('y')) && off(id, i);
+  });
   if (dragged.length === 1) {
     const id = dragged[0]!;
     const cx = doc.get(id, 'x') + doc.get(id, 'width') / 2 - size.w / 2;
@@ -121,6 +225,57 @@ export function arrangeSlides(doc: Document, tx: Transaction, page: NodeId, forc
   });
 }
 
+/** Keeps generated labels in the same transaction as changes to the deck. */
+export function syncSlideNumbers(doc: Document, tx: Transaction, page: NodeId, changes: ChangeSet): void {
+  const settings = changes.updated.get(doc.rootId);
+  const toggled = settings?.has('showSlideNumbers') || settings?.has('hideFirstSlideNumber');
+  const enabled = doc.get(doc.rootId, 'showSlideNumbers');
+  const refreshAll = toggled || (enabled && settings?.has('slideTheme'));
+  const pages = refreshAll
+    ? doc.children(doc.rootId).filter((id) => doc.type(id) === 'PAGE' && !doc.get(id, 'slideLayoutPage'))
+    : [page];
+  if (!refreshAll && !affectsSlideGrid(doc, page, changes) &&
+      ![...changes.touched()].some((id) => doc.get(id, 'slideNumberLabel'))) return;
+  const theme = currentTheme(doc);
+  const hideFirst = doc.get(doc.rootId, 'hideFirstSlideNumber');
+  for (const target of pages) {
+    slideIds(doc, target).forEach((id, index) => {
+      const labels = doc.children(id).filter((child) => doc.get(child, 'slideNumberLabel'));
+      const label = labels.shift();
+      for (const extra of labels) tx.delete(extra);
+      if (!enabled || (hideFirst && index === 0)) {
+        if (label) tx.delete(label);
+        return;
+      }
+      const w = doc.get(id, 'width');
+      const h = doc.get(id, 'height');
+      const fontSize = Math.max(1, Math.round(Math.min(w, h) * 0.023));
+      const margin = 2 * fontSize;
+      const props: Partial<NodeProps> = {
+        slideNumberLabel: true, locked: true, characters: String(index + 1),
+        x: w - margin - fontSize * 4, y: h - margin - fontSize * 2,
+        width: fontSize * 4, height: fontSize * 2, fontSize,
+        textAlignH: 'RIGHT', textAlignV: 'CENTER', textAutoResize: 'NONE',
+        fills: paint(theme.muted), fillStyleId: null, textStyleId: null,
+      };
+      if (label) tx.update(label, props);
+      else tx.create('TEXT', id, { ...props, name: tr('Номер слайда') });
+    });
+  }
+}
+
+function affectsSlideGrid(doc: Document, page: NodeId, changes: ChangeSet): boolean {
+  const onPage = (id: NodeId): boolean => doc.type(id) === 'FRAME' && doc.parent(id) === page;
+  for (const id of changes.created) if (onPage(id)) return true;
+  for (const id of changes.moved) if (onPage(id) || (changes.left.has(page) && doc.type(id) === 'FRAME')) return true;
+  for (const [id, keys] of changes.updated) {
+    if (!onPage(id)) continue;
+    if (keys.has('deleted') || keys.has('x') || keys.has('y') || keys.has('width') || keys.has('height') ||
+        keys.has('rotation') || (keys.has('slide') && !doc.get(id, 'slide'))) return true;
+  }
+  return false;
+}
+
 /** Brings a slide to a size: its content scaled to fit and centred, as a change of format does. */
 function fitSlide(doc: Document, tx: Transaction, id: NodeId, size: SlideSize): void {
   const w = doc.get(id, 'width');
@@ -135,20 +290,7 @@ function fitSlide(doc: Document, tx: Transaction, id: NodeId, size: SlideSize): 
 
 // ---------- themes ----------
 
-export interface SlideTheme {
-  id: string;
-  name: string;
-  bg: string;
-  surface: string;
-  text: string;
-  muted: string;
-  accent: string;
-  heading: string;
-  body: string;
-  headingWeight: number;
-}
-
-export function slideThemes(): SlideTheme[] {
+export function slideThemes(doc?: Document): SlideTheme[] {
   return [
     { id: 'light', name: tr('Светлая'), bg: '#FFFFFF', surface: '#F2F3F7', text: '#16181D', muted: '#5F6470', accent: '#4F5BD5', heading: 'Inter', body: 'Inter', headingWeight: 700 },
     { id: 'graphite', name: tr('Графит'), bg: '#17181C', surface: '#24262C', text: '#F4F4F6', muted: '#A3A7B3', accent: '#8B95FF', heading: 'Inter', body: 'Inter', headingWeight: 700 },
@@ -159,6 +301,14 @@ export function slideThemes(): SlideTheme[] {
     { id: 'contrast', name: tr('Контраст'), bg: '#000000', surface: '#1A1A1A', text: '#FFFFFF', muted: '#BDBDBD', accent: '#FFD60A', heading: 'Inter', body: 'Inter', headingWeight: 900 },
     { id: 'lavender', name: tr('Лаванда'), bg: '#F6F3FF', surface: '#E9E2FF', text: '#211A3A', muted: '#665E85', accent: '#7C4DFF', heading: 'Inter', body: 'Inter', headingWeight: 700 },
     { id: 'mono', name: tr('Моно'), bg: '#F5F5F2', surface: '#E6E6E1', text: '#111111', muted: '#5C5C58', accent: '#111111', heading: 'Courier New', body: 'Courier New', headingWeight: 700 },
+    // Adapted for text and slide surfaces from https://grabient.com/presentation-swatches.
+    { id: 'cream-burgundy', name: tr('Крем и бордо'), bg: '#F7F1DE', surface: '#E0DDB7', text: '#503028', muted: '#4D624E', accent: '#7A2734', heading: 'Georgia', body: 'Inter', headingWeight: 700 },
+    { id: 'charcoal-lime', name: tr('Уголь и лайм'), bg: '#0B0F14', surface: '#263237', text: '#EFF0E8', muted: '#A8B5AA', accent: '#BAE935', heading: 'Inter', body: 'Inter', headingWeight: 900 },
+    { id: 'olive-cream', name: tr('Олива и крем'), bg: '#FCFCF3', surface: '#FCF4CF', text: '#292D20', muted: '#62634F', accent: '#526829', heading: 'Trebuchet MS', body: 'Inter', headingWeight: 700 },
+    { id: 'plum-coral', name: tr('Слива и коралл'), bg: '#251B3F', surface: '#382954', text: '#E9E1F1', muted: '#C4B1D7', accent: '#FF9A88', heading: 'Georgia', body: 'Inter', headingWeight: 700 },
+    { id: 'cream-cobalt', name: tr('Крем и кобальт'), bg: '#FAF3EF', surface: '#EADED8', text: '#2C1F17', muted: '#685347', accent: '#235B9D', heading: 'Arial', body: 'Inter', headingWeight: 700 },
+    { id: 'navy-rose', name: tr('Синий и пыльная роза'), bg: '#E8EBF4', surface: '#F1DDE1', text: '#1D3157', muted: '#455670', accent: '#973D53', heading: 'Georgia', body: 'Inter', headingWeight: 700 },
+    ...(doc?.get(doc.rootId, 'customSlideThemes') ?? []),
   ];
 }
 
@@ -229,10 +379,10 @@ function ownColor(doc: Document, id: NodeId): Color | null {
  * fill is the background, the starkest grey text the text, another grey text the secondary,
  * the most used colour the accent, the largest grey shape the surface; every layer within
  * NEAR of a role is bound to it. While nothing else in the file uses the theme's colours,
- * the theme takes the slides' colours (the import keeps its look); otherwise the slides
+ * the theme takes the slides' colours; otherwise the slides
  * take the theme's (one deck, one theme). Colours far from every role stay their own.
  */
-export function bindSlideColors(doc: Document, tx: Transaction, slides: NodeId[], theme: SlideTheme = currentTheme(doc)): void {
+export function bindSlideColors(doc: Document, tx: Transaction, slides: NodeId[], theme: SlideTheme = currentTheme(doc), { preserveColors = false } = {}): void {
   const s = themeStyles(doc, tx, theme);
   const layers: { id: NodeId; color: Color }[] = [];
   const visit = (id: NodeId): boolean | void => {
@@ -280,7 +430,11 @@ export function bindSlideColors(doc: Document, tx: Transaction, slides: NodeId[]
   for (const { id, color } of layers) {
     let best: ColorRole | null = null;
     for (const [role, c] of Object.entries(roles) as [ColorRole, Color][]) if (distance(color, c) <= NEAR && (!best || distance(color, c) < distance(color, roles[best]!))) best = role;
-    if (best) tx.update(id, { fills: cloneValue(doc.get(s.color[best], 'fills')), fillStyleId: s.color[best] });
+    if (!best) continue;
+    const fills = doc.get(s.color[best], 'fills');
+    const paint = fills[0];
+    if (preserveColors && (paint?.type !== 'SOLID' || distance(color, paint.color) !== 0)) continue;
+    tx.update(id, { fills: cloneValue(fills), fillStyleId: s.color[best] });
   }
 }
 
@@ -300,22 +454,27 @@ export function bindOldSlides(doc: Document): void {
 }
 
 /** Restyles the whole file: the theme's styles take the theme's values, bound layers follow. */
-export function applySlideTheme(editor: Editor, theme: SlideTheme): void {
+export function applySlideTheme(editor: Editor, theme: SlideTheme, { saveCustom = false } = {}): void {
   const doc = editor.doc;
   const k = typeScale(slideSize(doc, editor.pageId));
   editor.commit(tr('Тема: {0}', theme.name), (tx) => {
     // Imported slides first take the theme's styles, so the theme reaches them too.
-    bindSlideColors(doc, tx, slideIds(doc, editor.pageId), currentTheme(doc));
+    bindSlideColors(doc, tx, doc.pages().flatMap((page) => slideIds(doc, page)), currentTheme(doc));
     const s = themeStyles(doc, tx, theme, k);
     for (const role of Object.keys(s.color) as ColorRole[]) tx.update(s.color[role], { fills: paint(theme[role]) });
     for (const role of Object.keys(s.text) as TextRole[]) tx.update(s.text[role], textValues(theme, role, k));
+    if (saveCustom) {
+      const themes = doc.get(doc.rootId, 'customSlideThemes');
+      tx.set(doc.rootId, 'customSlideThemes', [...themes.filter((item) => item.id !== theme.id), theme]);
+    }
     tx.set(doc.rootId, 'slideTheme', theme.id);
   });
 }
 
 export function currentTheme(doc: Document): SlideTheme {
   const id = doc.get(doc.rootId, 'slideTheme');
-  return slideThemes().find((t) => t.id === id) ?? slideThemes()[0]!;
+  const themes = slideThemes(doc);
+  return themes.find((t) => t.id === id) ?? themes[0]!;
 }
 
 // ---------- layouts ----------
@@ -334,6 +493,90 @@ export function slideLayouts(): { id: SlideLayout; name: string }[] {
     { id: 'bigNumber', name: tr('Большая цифра') },
     { id: 'blank', name: tr('Пустой') },
   ];
+}
+
+function slideLayoutPages(doc: Document): NodeId[] {
+  return doc.children(doc.rootId).filter((id) => doc.type(id) === 'PAGE' && doc.get(id, 'slideLayoutPage'));
+}
+
+export function savedSlideLayouts(doc: Document): NodeId[] {
+  return slideLayoutPages(doc).flatMap((page) => slideIds(doc, page));
+}
+
+export function saveSlideLayout(doc: Document, tx: Transaction, source: NodeId, name: string): void {
+  const page = slideLayoutPages(doc)[0] ?? tx.create('PAGE', doc.rootId, { name: tr('Свои раскладки'), slideLayoutPage: true });
+  const layout = copySubtree(doc, source);
+  layout.children = layout.children.filter((child) => !child.props.slideNumberLabel);
+  Object.assign(layout.props, { name, x: 0, y: 0, slide: null, slideChapter: false });
+  pasteSubtree(tx, layout, page, { at: 'end' }, doc);
+}
+
+export function createSlideFromLayout(
+  doc: Document, tx: Transaction, page: NodeId, layout: NodeId, after: NodeId | null,
+  values?: ReadonlyMap<NodeId, string>,
+): NodeId {
+  const node = copySubtree(doc, layout);
+  if (values?.size) {
+    const populate = (id: NodeId, layer: ClipNode) => {
+      const text = values.get(id);
+      if (layer.type === 'TEXT' && text !== undefined) {
+        const style = layer.props.textRuns?.find((run) => run.start === 0)?.style;
+        layer.props.characters = text;
+        layer.props.textRuns = style && text.length ? [{ start: 0, end: text.length, style }] : [];
+      }
+      doc.children(id).forEach((child, index) => populate(child, layer.children[index]!));
+    };
+    populate(layout, node);
+  }
+  node.props.slide = { notes: '' };
+  return insertSlideCopy(doc, tx, page, node, after);
+}
+
+/** Inserts the saved appearance and content as independent, editable layers. */
+export function insertSlideFromVersion(doc: Document, tx: Transaction, version: Document, id: NodeId, page: NodeId, after: NodeId | null): NodeId {
+  const node = copySubtree(version, id);
+  const detach = (layer: ClipNode) => {
+    // Style and variable values are materialized on the stored layers.
+    delete layer.props.fillStyleId;
+    delete layer.props.strokeStyleId;
+    delete layer.props.effectStyleId;
+    delete layer.props.textStyleId;
+    delete layer.props.gridStyleId;
+    delete layer.props.boundVariables;
+    delete layer.props.variableModes;
+    if (layer.type === 'INSTANCE') {
+      layer.type = 'FRAME';
+      delete layer.props.mainComponent;
+    }
+    for (const child of layer.children) detach(child);
+  };
+  detach(node);
+  const referenced = new Set<string>();
+  JSON.stringify(node, (_, value: unknown) => {
+    if (typeof value === 'string') referenced.add(value);
+    return value;
+  });
+  const fonts = doc.get(doc.rootId, 'embeddedFonts');
+  const recoveredFonts = version.get(version.rootId, 'embeddedFonts')
+    .filter((font) => referenced.has(font.family) && !fonts.some((existing) => existing.hash === font.hash));
+  for (const font of recoveredFonts) referenced.add(font.hash);
+  for (const ref of referenced) {
+    const blob = version.store.blobs.get(ref);
+    if (blob && !doc.store.blobs.has(ref)) tx.addBlob(base64ToBytes(blob.data), blob.mime);
+  }
+  if (recoveredFonts.length) tx.set(doc.rootId, 'embeddedFonts', [...fonts, ...recoveredFonts]);
+  return insertSlideCopy(doc, tx, page, node, after);
+}
+
+function insertSlideCopy(doc: Document, tx: Transaction, page: NodeId, node: ClipNode, after: NodeId | null): NodeId {
+  const slides = slideIds(doc, page);
+  const size = slideSize(doc, page);
+  const position = after ? { after } : { at: 'end' as const };
+  const at = gridPlace(after ? slides.indexOf(after) + 1 : slides.length, size);
+  const copy = pasteSubtree(tx, node, page, position, doc);
+  if (doc.get(copy, 'width') !== size.w || doc.get(copy, 'height') !== size.h) fitSlide(doc, tx, copy, size);
+  tx.update(copy, { ...at, slide: node.props.slide ?? { notes: '' } });
+  return copy;
 }
 
 const PAD = 128;
@@ -364,7 +607,7 @@ export function createSlide(doc: Document, tx: Transaction, page: NodeId, layout
   const W = SLIDE_W - PAD * 2;
   switch (layout) {
     case 'title':
-      box(PAD, 380, 12, 220, tr('Акцент'), 'accent', 6);
+      box(PAD + 56, 324, 72, 4, tr('Акцент'), 'accent', 2);
       text('title', tr('Название презентации'), PAD + 56, 360, W - 56);
       text('subtitle', tr('Подзаголовок, автор или дата'), PAD + 56, 540, W - 56);
       break;
@@ -430,6 +673,84 @@ export function createSlide(doc: Document, tx: Transaction, page: NodeId, layout
   return frame;
 }
 
+/** Builds the same editable layers for the draft preview and the inserted slides. */
+export function buildDraftSlides(doc: Document, tx: Transaction, page: NodeId, draft: readonly DraftSlide[], measurer: TextMeasurer): NodeId[] {
+  const theme = currentTheme(doc);
+  const size = slideSize(doc, page);
+  const scale = typeScale(size);
+  const styles = themeStyles(doc, tx, theme, scale);
+  const sx = size.w / SLIDE_W;
+  const sy = size.h / SLIDE_H;
+  return draft.map(({ title, body, layout, cards }, index) => {
+    const frame = createSlide(doc, tx, page, 'blank');
+    tx.set(frame, 'name', title);
+    const fill = (role: ColorRole) => ({ fills: doc.get(styles.color[role], 'fills'), fillStyleId: styles.color[role] });
+    const shape = (role: ColorRole, x: number, y: number, width: number, height: number, opacity = 1, round = false) =>
+      tx.create(round ? 'ELLIPSE' : 'RECTANGLE', frame, {
+        name: COLOR_NAMES()[role], x: x * sx, y: y * sy, width: width * sx, height: height * sy,
+        cornerRadius: 28 * scale, opacity, ...fill(role),
+      });
+    const text = (role: TextRole, characters: string, x: number, y: number, width: number, height: number, color: ColorRole = 'text') => {
+      const style = styles.text[role];
+      const values = Object.fromEntries(TEXT_STYLE_KEYS.map((key) => [key, doc.get(style, key)]));
+      const layer = tx.create('TEXT', frame, {
+        name: characters.split('\n')[0]!.slice(0, 40), characters, x: x * sx, y: y * sy, width: width * sx,
+        ...values, textStyleId: style, textAutoResize: 'HEIGHT', ...fill(color),
+      });
+      const base = textStyleOf(doc, layer);
+      let fontSize = base.fontSize;
+      let measured = measurer.measure(base, width * sx);
+      while ((measured.height > height * sy || measured.width > width * sx) && fontSize > 1) {
+        fontSize = Math.max(1, Math.floor(fontSize * 0.9));
+        measured = measurer.measure({ ...base, fontSize, paragraphSpacing: 0 }, width * sx);
+      }
+      if (fontSize !== base.fontSize) tx.update(layer, { textStyleId: null, fontSize, paragraphSpacing: 0 });
+      tx.set(layer, 'height', Math.ceil(measured.height));
+      return Math.ceil(measured.height) / sy;
+    };
+
+    if (index === 0 || layout === 'statement' || (!layout && index === draft.length - 1)) {
+      const cover = index === 0;
+      shape('accent', 0, 0, SLIDE_W, SLIDE_H, cover ? 0.16 : 0.1);
+      shape('accent', 1310, -220, 970, 970, 0.19, true);
+      shape('accent', 1500, -30, 590, 590, 0.3, true);
+      shape('accent', 1650, 120, 290, 290, 0.7, true);
+      shape('surface', 100, 152, 1250, 776, 0.97);
+      shape('accent', 176, 232, 126, 14);
+      const titleHeight = text(cover ? 'title' : 'heading', title, 176, 322, 1098, 300);
+      text('subtitle', body, 176, 364 + titleHeight, 1098, 195, 'muted');
+    } else if (layout === 'cards' && cards && cards.length >= 2) {
+      shape('accent', PAD, 102, 92, 12);
+      const titleHeight = text('heading', title, PAD, 144, 1664, 195);
+      text('body', body, PAD, 174 + titleHeight, 1664, 126, 'muted');
+      const stacked = size.w < size.h;
+      const gap = 36;
+      const width = stacked ? 1664 : (1664 - gap * (cards.length - 1)) / cards.length;
+      const height = stacked ? (450 - 18 * (cards.length - 1)) / cards.length : 450;
+      cards.forEach((card, i) => {
+        const x = stacked ? PAD : PAD + i * (width + gap);
+        const y = stacked ? 502 + i * (height + 18) : 502;
+        shape('surface', x, y, width, height);
+        shape('accent', x + 32, y + 32, 12, height - 64);
+        text('subtitle', card.title, x + 70, y + (stacked ? 12 : 60), width - 112, stacked ? 45 : 112);
+        text('body', card.body, x + 70, y + (stacked ? 59 : 200), width - 112, stacked ? height - 69 : 186, 'muted');
+      });
+    } else {
+      shape('accent', PAD, 162, 92, 12);
+      const titleHeight = text('heading', title, PAD, 232, 910, 330);
+      text('body', body, PAD, 284 + titleHeight, 910, 290, 'muted');
+      shape('surface', 1120, 128, 672, 824);
+      shape('accent', 1200, 252, 372, 368, 0.28);
+      shape('accent', 1332, 362, 374, 372, 0.76);
+      shape('bg', 1244, 518, 364, 300, 0.93);
+      shape('accent', 1284, 566, 132, 18);
+      shape('accent', 1284, 622, 230, 14, 0.38);
+      shape('accent', 1284, 660, 188, 14, 0.38);
+    }
+    return frame;
+  });
+}
+
 /**
  * The presentation of «Попробовать презентацию» (29 October: each kind has an example): the travel
  * app of the design example reports its launch — a title, three cards, a big number, before and
@@ -485,6 +806,46 @@ export function setSlideFormat(editor: Editor, size: SlideSize): void {
       if (style) tx.update(style, { fontSize: Math.round(doc.get(style, 'fontSize') * k), paragraphSpacing: Math.round(doc.get(style, 'paragraphSpacing') * k) });
     }
   });
+}
+
+/** Inserts ordinary editable slides with links to the stable ids of the marked slides. */
+export function insertSlideContents(doc: Document, tx: Transaction, page: NodeId, chapters: NodeId[], after: NodeId | null): NodeId | null {
+  const { w, h } = slideSize(doc, page);
+  const theme = currentTheme(doc);
+  const styles = themeStyles(doc, tx, theme, typeScale({ w, h }));
+  const title = tr('Оглавление');
+  const shortest = Math.min(w, h);
+  const fontSize = Math.max(1, Math.round(shortest * 0.036));
+  const pad = Math.round(w * 0.08);
+  const start = Math.round(h * 0.22);
+  const lineHeight = Math.round(fontSize * 2.15);
+  const perSlide = Math.max(1, Math.floor((h * 0.92 - start) / Math.max(1, lineHeight)));
+  const maxChars = Math.max(1, Math.floor((w - pad * 2) / fontSize));
+  let first: NodeId | null = null;
+  for (let offset = 0; offset < chapters.length; offset += perSlide) {
+    const id = createSlide(doc, tx, page, 'blank', after);
+    first ??= id;
+    after = id;
+    const part = chapters.length > perSlide ? `${title} · ${1 + Math.floor(offset / perSlide)}` : title;
+    tx.set(id, 'name', part);
+    tx.create('TEXT', id, {
+      name: part, characters: part, x: pad, y: Math.round(h * 0.08), width: w - pad * 2,
+      fontFamily: doc.get(styles.text.title, 'fontFamily'), fontWeight: theme.headingWeight, fontSize: Math.max(1, Math.round(shortest * 0.055)),
+      fills: paint(theme.text), fillStyleId: styles.color.text, textAutoResize: 'HEIGHT',
+    });
+    chapters.slice(offset, offset + perSlide).forEach((target, index) => {
+      const name = doc.get(target, 'name').trim().replace(/\s+/gu, ' ') || tr('Слайд');
+      const chars = Array.from(name);
+      const label = chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('')}…` : name;
+      tx.create('TEXT', id, {
+        name, characters: label, slideJumpTarget: target, x: pad, y: start + index * lineHeight,
+        width: w - pad * 2, height: lineHeight, textAutoResize: 'NONE', textAlignV: 'CENTER',
+        fontFamily: doc.get(styles.text.body, 'fontFamily'), fontSize, textDecoration: 'UNDERLINE',
+        fills: paint(theme.text), fillStyleId: styles.color.text,
+      });
+    });
+  }
+  return first;
 }
 
 /** The format of a size, or null for a size of its own (an import). */

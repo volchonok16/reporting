@@ -10,7 +10,7 @@
 #      a permanent redirect from the old address,
 #   4. writes a note, removes its cron entry and (with --notify) sends a letter.
 #
-#   switch-domain.sh --domain simmetrika.online --from canvas.typehero.online --ip 203.0.113.10 [--notify me@example.com]
+#   switch-domain.sh --domain simmetrika.online --from old.example.com --ip 203.0.113.10 [--notify me@example.com]
 #   install: copy to /usr/local/sbin, add /etc/cron.d/simmetrika-switch:
 #     */5 * * * * root /usr/local/sbin/switch-domain.sh --domain … --from … >> /var/log/simmetrika-switch.log 2>&1
 set -euo pipefail

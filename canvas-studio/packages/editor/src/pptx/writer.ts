@@ -3,7 +3,7 @@
 // becomes PresentationML parts. Own code, no libraries — ported from the
 // "Layers to PPTX" Figma plugin. Packing into a ZIP is done by `#render`'s zip.
 
-import { tr } from '#core';
+import { tr, type PptxLayoutRef, type PptxPlaceholder } from '#core';
 export interface Stop {
   pos: number;
   color: string;
@@ -113,6 +113,7 @@ export interface PicEl extends Boxed {
 
 export interface TextEl extends Boxed {
   k: 'text';
+  placeholder?: PptxPlaceholder;
   wrap: 'none' | 'square';
   align: 'l' | 'ctr' | 'r' | 'just';
   anchor: 't' | 'ctr' | 'b';
@@ -171,6 +172,11 @@ export interface Slide {
   /** Solid background colour (hex without #) or null. */
   bg: string | null;
   els: El[];
+  notes?: string;
+  layout?: PptxLayoutRef;
+  hidden?: boolean;
+  templateArtworkCount?: number;
+  masterArtworkCount?: number;
 }
 
 export interface Image {
@@ -493,7 +499,26 @@ interface Placement {
   oy: number;
 }
 
-function renderSlide(slide: Slide, geo: Placement, media: { ref(id: string): string }, rels: Rels): string {
+const PLACEHOLDER_TYPES = new Set(['title', 'body', 'ctrTitle', 'subTitle', 'dt', 'sldNum', 'ftr', 'hdr', 'obj', 'chart', 'tbl', 'clipArt', 'dgm', 'media', 'sldImg', 'pic']);
+
+function placeholderXml(ph: PptxPlaceholder | undefined): string {
+  if (!ph || !PLACEHOLDER_TYPES.has(ph.type) || (ph.idx !== null && !/^\d{1,9}$/.test(ph.idx))) return '';
+  return `<p:ph type="${ph.type}"${ph.idx === null ? '' : ` idx="${ph.idx}"`}/>`;
+}
+
+function placeholderKey(ph: PptxPlaceholder | undefined): string {
+  return placeholderXml(ph) ? `${ph!.type}:${ph!.idx ?? ''}` : '';
+}
+
+function placeholderTransform(text: TextEl, geo: Placement): string {
+  const b = {
+    x: int(geo.ox + text.x * geo.k), y: int(geo.oy + text.y * geo.k),
+    w: Math.max(1, int(text.w * geo.k)), h: Math.max(1, int(text.h * geo.k)),
+  };
+  return xfrmXml(b, text.rot);
+}
+
+function renderShapeTree(slide: Slide, geo: Placement, media: { ref(id: string): string }, rels: Rels, inheritedGeometry?: ReadonlyMap<string, string>): { tree: string; nextId: number } {
   const { k, ox, oy } = geo;
   let nextId = 2;
   const box = (x: number, y: number, w: number, h: number): Box => ({ x: int(ox + x * k), y: int(oy + y * k), w: Math.max(0, int(w * k)), h: Math.max(0, int(h * k)) });
@@ -573,19 +598,25 @@ function renderSlide(slide: Slide, geo: Placement, media: { ref(id: string): str
       return { xml, b };
     }
 
+    const ph = slide.layout ? placeholderXml(el.placeholder) : '';
+    const transform = xfrmXml(b, el.rot);
+    const inherit = ph && inheritedGeometry?.get(placeholderKey(el.placeholder)) === transform;
     const xml =
-      `<p:sp><p:nvSpPr>${nv(el.name)}<p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>` +
-      `${xfrmXml(b, el.rot)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>${textBody(el, k, rels)}</p:sp>`;
+      `<p:sp><p:nvSpPr>${nv(el.name)}<p:cNvSpPr${ph ? '' : ' txBox="1"'}/><p:nvPr>${ph}</p:nvPr></p:nvSpPr><p:spPr>` +
+      `${inherit ? '' : transform}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>${textBody(el, k, rels)}</p:sp>`;
     return { xml, b };
   };
 
   const body = slide.els.map((e) => emit(e)?.xml ?? '').join('');
+  return { tree: EMPTY_TREE.replace('</p:spTree>', () => `${body}</p:spTree>`), nextId };
+}
+
+function renderSlide(slide: Slide, geo: Placement, media: { ref(id: string): string }, rels: Rels, inheritedGeometry: ReadonlyMap<string, string>): string {
   const bg = slide.bg ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${esc(slide.bg)}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` : '';
+  const { tree } = renderShapeTree(slide, geo, media, rels, inheritedGeometry);
   return (
-    `${XML_HEAD}<p:sld xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}">` +
-    `<p:cSld name="${esc(shortName(slide.name))}">${bg}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
-    '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
-    `${body}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
+    `${XML_HEAD}<p:sld xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"${slide.hidden ? ' show="0"' : ''}>` +
+    `<p:cSld name="${esc(shortName(slide.name))}">${bg}${tree}</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
   );
 }
 
@@ -622,12 +653,26 @@ function lvls(count = 9): string {
 }
 const EMPTY_TREE =
   '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree>';
+const COLOR_MAP = '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>';
 const MASTER =
   `${XML_HEAD}<p:sldMaster xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>${EMPTY_TREE}</p:cSld>` +
-  '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
+  COLOR_MAP +
   '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>' +
   `<p:txStyles><p:titleStyle>${lvls(1)}</p:titleStyle><p:bodyStyle>${lvls()}</p:bodyStyle><p:otherStyle><a:defPPr><a:defRPr lang="en-US"/></a:defPPr>${lvls()}</p:otherStyle></p:txStyles></p:sldMaster>`;
 const LAYOUT = `${XML_HEAD}<p:sldLayout xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}" type="blank" preserve="1"><p:cSld name="Blank">${EMPTY_TREE}</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`;
+
+function notesTree(notes?: string): string {
+  const placeholder = (id: number, name: string, type: string, idx: number, props: string, body: string) =>
+    `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr/><p:nvPr><p:ph type="${type}" idx="${idx}"/></p:nvPr></p:nvSpPr><p:spPr>${props}</p:spPr>${body}</p:sp>`;
+  const transform = (y: number, height: number) =>
+    `<a:xfrm><a:off x="685800" y="${y}"/><a:ext cx="5486400" cy="${height}"/></a:xfrm>`;
+  const paragraphs = (notes ?? '').split(/\r\n?|\n/).map((line) =>
+    line ? `<a:p><a:r><a:t>${esc(line)}</a:t></a:r></a:p>` : '<a:p/>').join('');
+  const image = placeholder(2, 'Slide Image Placeholder', 'sldImg', 1, notes === undefined ? transform(685800, 3086100) : '', '');
+  const body = placeholder(3, 'Notes Placeholder', 'body', 2, notes === undefined ? transform(4114800, 4343400) : '',
+    `<p:txBody><a:bodyPr/><a:lstStyle/>${paragraphs}</p:txBody>`);
+  return EMPTY_TREE.replace('</p:spTree>', `${image}${body}</p:spTree>`);
+}
 
 /** Slide size from the first slide; each slide is fitted and centred in it. */
 export function slideGeometry(slides: readonly Slide[], size: 'standard' | 'px' = 'standard'): { cx: number; cy: number; per: Placement[] } {
@@ -649,6 +694,31 @@ export function slideGeometry(slides: readonly Slide[], size: 'standard' | 'px' 
 }
 
 /** All parts of the presentation, in package order ([Content_Types].xml first). */
+function artworkRelationships(list: { id: string; type: string; target: string; external?: boolean }[]): Rels {
+  const byMedia = new Map<string, string>();
+  const byLink = new Map<string, string>();
+  return {
+    media(name) {
+      let id = byMedia.get(name);
+      if (!id) {
+        id = `rId${list.length + 1}`;
+        list.push({ id, type: `${REL}image`, target: `../media/${name}` });
+        byMedia.set(name, id);
+      }
+      return id;
+    },
+    link(url) {
+      let id = byLink.get(url);
+      if (!id) {
+        id = `rId${list.length + 1}`;
+        list.push({ id, type: `${REL}hyperlink`, target: url, external: true });
+        byLink.set(url, id);
+      }
+      return id;
+    },
+  };
+}
+
 export function buildPptx(slides: readonly Slide[], images: readonly Image[], opts: BuildOptions = {}): PackFile[] {
   if (!slides.length) throw new Error(tr('Нет слайдов'));
   const enc = new TextEncoder();
@@ -672,32 +742,75 @@ export function buildPptx(slides: readonly Slide[], images: readonly Image[], op
   };
 
   const geo = slideGeometry(slides, opts.size);
+  type Artwork = { elements: El[]; geo: Placement; key: string };
+  const artOf = (elements: El[], geo: Placement): Artwork | null =>
+    elements.length ? { elements, geo, key: JSON.stringify([geo, elements]) } : null;
+  const masterArt = new Map<string, Artwork | null>();
+  slides.forEach((slide, i) => {
+    const key = slide.layout?.master ?? '';
+    const candidate = artOf(slide.els.slice(0, slide.masterArtworkCount ?? 0), geo.per[i]!);
+    if (!masterArt.has(key)) masterArt.set(key, candidate);
+    else if (masterArt.get(key)?.key !== candidate?.key) masterArt.set(key, null);
+  });
+  type Layout = {
+    number: number;
+    master: number;
+    name: string;
+    placeholders: Map<string, { text: TextEl; geo: Placement }>;
+    artwork: Artwork | null;
+  };
+  const masters = new Map<string, number>();
+  const layouts = new Map<string, Layout>();
+  const slideLayouts = slides.map((slide, i) => {
+    const masterKey = slide.layout?.master ?? '';
+    if (!masters.has(masterKey)) masters.set(masterKey, masters.size + 1);
+    const key = JSON.stringify([masterKey, slide.layout?.layout ?? '']);
+    const previous = layouts.get(key);
+    let layout = previous;
+    if (!layout) {
+      layout = { number: layouts.size + 1, master: masters.get(masterKey)!, name: slide.layout?.name ?? 'Blank', placeholders: new Map(), artwork: null };
+      layouts.set(key, layout);
+    }
+    const placement = geo.per[i]!;
+    const masterCount = masterArt.get(masterKey) ? (slide.masterArtworkCount ?? 0) : 0;
+    const artwork = artOf(slide.els.slice(masterCount, slide.templateArtworkCount ?? 0), placement);
+    // Shared layout objects must look identical on every participating slide.
+    // If an author made a local change, keep each copy on its own slide.
+    if (!previous) layout.artwork = artwork;
+    else if (layout.artwork?.key !== artwork?.key) layout.artwork = null;
+    const collect = (elements: readonly El[]) => {
+      for (const e of elements) {
+        if (e.k === 'group') collect(e.els);
+        if (e.k !== 'text') continue;
+        const key = placeholderKey(e.placeholder);
+        if (key && !layout!.placeholders.has(key)) layout!.placeholders.set(key, { text: e, geo: placement });
+      }
+    };
+    if (slide.layout) collect(slide.els);
+    return layout;
+  });
+  const layoutTransforms = (layout: Layout) => new Map([...layout.placeholders].map(([key, { text, geo }]) => [key, placeholderTransform(text, geo)]));
+  const notesSlides: number[] = [];
   const slideXml: string[] = [];
   slides.forEach((sl, i) => {
-    const list: { id: string; type: string; target: string; external?: boolean }[] = [{ id: 'rId1', type: `${REL}slideLayout`, target: '../slideLayouts/slideLayout1.xml' }];
-    const byMedia = new Map<string, string>();
-    const byLink = new Map<string, string>();
-    const rels: Rels = {
-      media(name) {
-        let id = byMedia.get(name);
-        if (!id) {
-          id = `rId${list.length + 1}`;
-          list.push({ id, type: `${REL}image`, target: `../media/${name}` });
-          byMedia.set(name, id);
-        }
-        return id;
-      },
-      link(url) {
-        let id = byLink.get(url);
-        if (!id) {
-          id = `rId${list.length + 1}`;
-          list.push({ id, type: `${REL}hyperlink`, target: url, external: true });
-          byLink.set(url, id);
-        }
-        return id;
-      },
-    };
-    slideXml.push(renderSlide(sl, geo.per[i]!, media, rels));
+    const list: { id: string; type: string; target: string; external?: boolean }[] = [{ id: 'rId1', type: `${REL}slideLayout`, target: `../slideLayouts/slideLayout${slideLayouts[i]!.number}.xml` }];
+    const rels = artworkRelationships(list);
+    const layout = slideLayouts[i]!;
+    const inheritedCount = layout.artwork ? (sl.templateArtworkCount ?? 0) :
+      masterArt.get(sl.layout?.master ?? '') ? (sl.masterArtworkCount ?? 0) : 0;
+    const content = inheritedCount ? { ...sl, els: sl.els.slice(inheritedCount) } : sl;
+    slideXml.push(renderSlide(content, geo.per[i]!, media, rels, layoutTransforms(layout)));
+    if (sl.notes) {
+      const number = i + 1;
+      notesSlides.push(number);
+      list.push({ id: `rId${list.length + 1}`, type: `${REL}notesSlide`, target: `../notesSlides/notesSlide${number}.xml` });
+      add(`ppt/notesSlides/notesSlide${number}.xml`,
+        `${XML_HEAD}<p:notes xmlns:a="${NS_A}" xmlns:p="${NS_P}"><p:cSld>${notesTree(sl.notes)}</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`);
+      add(`ppt/notesSlides/_rels/notesSlide${number}.xml.rels`, relsXml([
+        { id: 'rId1', type: `${REL}notesMaster`, target: '../notesMasters/notesMaster1.xml' },
+        { id: 'rId2', type: `${REL}slide`, target: `../slides/slide${number}.xml` },
+      ]));
+    }
     add(`ppt/slides/_rels/slide${i + 1}.xml.rels`, relsXml(list));
   });
   slideXml.forEach((x, i) => add(`ppt/slides/slide${i + 1}.xml`, x));
@@ -708,18 +821,23 @@ export function buildPptx(slides: readonly Slide[], images: readonly Image[], op
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
     '<Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="svg" ContentType="image/svg+xml"/>' +
     `<Override PartName="/ppt/presentation.xml" ContentType="${CT}presentationml.presentation.main+xml"/>` +
-    `<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${CT}presentationml.slideMaster+xml"/>` +
-    `<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="${CT}presentationml.slideLayout+xml"/>` +
     `<Override PartName="/ppt/theme/theme1.xml" ContentType="${CT}theme+xml"/>` +
     `<Override PartName="/ppt/presProps.xml" ContentType="${CT}presentationml.presProps+xml"/>` +
     `<Override PartName="/ppt/viewProps.xml" ContentType="${CT}presentationml.viewProps+xml"/>` +
     `<Override PartName="/ppt/tableStyles.xml" ContentType="${CT}presentationml.tableStyles+xml"/>` +
     '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>' +
     `<Override PartName="/docProps/app.xml" ContentType="${CT}extended-properties+xml"/>`;
+  for (const number of masters.values()) ctypes += `<Override PartName="/ppt/slideMasters/slideMaster${number}.xml" ContentType="${CT}presentationml.slideMaster+xml"/>`;
+  for (const { number } of layouts.values()) ctypes += `<Override PartName="/ppt/slideLayouts/slideLayout${number}.xml" ContentType="${CT}presentationml.slideLayout+xml"/>`;
   for (let i = 1; i <= n; i++) ctypes += `<Override PartName="/ppt/slides/slide${i}.xml" ContentType="${CT}presentationml.slide+xml"/>`;
+  if (notesSlides.length) ctypes += `<Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="${CT}presentationml.notesMaster+xml"/>`;
+  for (const number of notesSlides) ctypes += `<Override PartName="/ppt/notesSlides/notesSlide${number}.xml" ContentType="${CT}presentationml.notesSlide+xml"/>`;
   ctypes += '</Types>';
 
-  const presRels = [{ id: 'rId1', type: `${REL}slideMaster`, target: 'slideMasters/slideMaster1.xml' }];
+  const masterRels = [...masters.values()].map((number) => ({
+    id: number === 1 ? 'rId1' : `rId${n + 5 + number}`, type: `${REL}slideMaster`, target: `slideMasters/slideMaster${number}.xml`,
+  }));
+  const presRels = [...masterRels];
   let sldIds = '';
   for (let s = 1; s <= n; s++) {
     presRels.push({ id: `rId${s + 1}`, type: `${REL}slide`, target: `slides/slide${s}.xml` });
@@ -729,10 +847,14 @@ export function buildPptx(slides: readonly Slide[], images: readonly Image[], op
   presRels.push({ id: `rId${n + 3}`, type: `${REL}viewProps`, target: 'viewProps.xml' });
   presRels.push({ id: `rId${n + 4}`, type: `${REL}theme`, target: 'theme/theme1.xml' });
   presRels.push({ id: `rId${n + 5}`, type: `${REL}tableStyles`, target: 'tableStyles.xml' });
+  const notesMasterId = `rId${n + 6}`;
+  if (notesSlides.length) presRels.push({ id: notesMasterId, type: `${REL}notesMaster`, target: 'notesMasters/notesMaster1.xml' });
 
   const pres =
     `${XML_HEAD}<p:presentation xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}" saveSubsetFonts="1">` +
-    `<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${sldIds}</p:sldIdLst>` +
+    `<p:sldMasterIdLst>${masterRels.map((rel, i) => `<p:sldMasterId id="${2147483648 + i}" r:id="${rel.id}"/>`).join('')}</p:sldMasterIdLst>` +
+    (notesSlides.length ? `<p:notesMasterIdLst><p:notesMasterId r:id="${notesMasterId}"/></p:notesMasterIdLst>` : '') +
+    `<p:sldIdLst>${sldIds}</p:sldIdLst>` +
     `<p:sldSz cx="${geo.cx}" cy="${geo.cy}"/><p:notesSz cx="6858000" cy="9144000"/><p:defaultTextStyle>${lvls()}</p:defaultTextStyle></p:presentation>`;
 
   const now = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
@@ -763,15 +885,38 @@ export function buildPptx(slides: readonly Slide[], images: readonly Image[], op
   put('ppt/viewProps.xml', `${XML_HEAD}<p:viewPr xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"><p:normalViewPr><p:restoredLeft sz="15620"/><p:restoredTop sz="94660"/></p:normalViewPr><p:gridSpacing cx="76200" cy="76200"/></p:viewPr>`);
   put('ppt/tableStyles.xml', `${XML_HEAD}<a:tblStyleLst xmlns:a="${NS_A}" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>`);
   put('ppt/theme/theme1.xml', THEME);
-  put('ppt/slideMasters/slideMaster1.xml', MASTER);
-  put(
-    'ppt/slideMasters/_rels/slideMaster1.xml.rels',
-    relsXml([
-      { id: 'rId1', type: `${REL}slideLayout`, target: '../slideLayouts/slideLayout1.xml' },
-      { id: 'rId2', type: `${REL}theme`, target: '../theme/theme1.xml' },
-    ]),
-  );
-  put('ppt/slideLayouts/slideLayout1.xml', LAYOUT);
-  put('ppt/slideLayouts/_rels/slideLayout1.xml.rels', relsXml([{ id: 'rId1', type: `${REL}slideMaster`, target: '../slideMasters/slideMaster1.xml' }]));
+  if (notesSlides.length) {
+    put('ppt/notesMasters/notesMaster1.xml',
+      `${XML_HEAD}<p:notesMaster xmlns:a="${NS_A}" xmlns:p="${NS_P}"><p:cSld>${notesTree()}</p:cSld>${COLOR_MAP}<p:notesStyle>${lvls()}</p:notesStyle></p:notesMaster>`);
+    put('ppt/notesMasters/_rels/notesMaster1.xml.rels', relsXml([{ id: 'rId1', type: `${REL}theme`, target: '../theme/theme1.xml' }]));
+  }
+  for (const [key, master] of masters) {
+    const owned = [...layouts.values()].filter((layout) => layout.master === master);
+    const ids = owned.map(({ number }, i) => `<p:sldLayoutId id="${2147483648 + masters.size + number}" r:id="rId${i + 1}"/>`).join('');
+    const list = [
+      ...owned.map(({ number }, i) => ({ id: `rId${i + 1}`, type: `${REL}slideLayout`, target: `../slideLayouts/slideLayout${number}.xml` })),
+      { id: `rId${owned.length + 1}`, type: `${REL}theme`, target: '../theme/theme1.xml' },
+    ];
+    const art = masterArt.get(key);
+    const tree = art ? renderShapeTree({ name: '', els: art.elements, w: 0, h: 0, bg: null }, art.geo, media, artworkRelationships(list)).tree : EMPTY_TREE;
+    const xml = MASTER.replace(/<p:sldLayoutIdLst>.*?<\/p:sldLayoutIdLst>/, `<p:sldLayoutIdLst>${ids}</p:sldLayoutIdLst>`)
+      .replace(EMPTY_TREE, () => tree);
+    put(`ppt/slideMasters/slideMaster${master}.xml`, xml);
+    put(`ppt/slideMasters/_rels/slideMaster${master}.xml.rels`, relsXml(list));
+  }
+  for (const layout of layouts.values()) {
+    const list = [{ id: 'rId1', type: `${REL}slideMaster`, target: `../slideMasters/slideMaster${layout.master}.xml` }];
+    const art = layout.artwork;
+    const { tree, nextId } = art
+      ? renderShapeTree({ name: layout.name, els: art.elements, w: 0, h: 0, bg: null }, art.geo, media, artworkRelationships(list))
+      : { tree: EMPTY_TREE, nextId: 2 };
+    const placeholders = [...layout.placeholders.values()].map(({ text, geo }, i) => {
+      return `<p:sp><p:nvSpPr><p:cNvPr id="${nextId + i}" name="${esc(shortName(text.name))}"/><p:cNvSpPr/><p:nvPr>${placeholderXml(text.placeholder)}</p:nvPr></p:nvSpPr><p:spPr>${placeholderTransform(text, geo)}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>`;
+    }).join('');
+    const xml = (layout.placeholders.size || layout.artwork ? LAYOUT.replace('type="blank"', 'type="cust"') : LAYOUT).replace('name="Blank"', () => `name="${esc(shortName(layout.name))}"`)
+      .replace(EMPTY_TREE, () => tree.replace('</p:spTree>', () => `${placeholders}</p:spTree>`));
+    put(`ppt/slideLayouts/slideLayout${layout.number}.xml`, xml);
+    put(`ppt/slideLayouts/_rels/slideLayout${layout.number}.xml.rels`, relsXml(list));
+  }
   return head.concat(files);
 }
