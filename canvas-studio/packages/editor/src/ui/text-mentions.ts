@@ -8,6 +8,7 @@ import { tr, type NodeId } from '#core';
 import { boardObjectOf } from '../board.ts';
 import type { Person } from '../cloud.ts';
 import type { Editor } from '../editor.ts';
+import { portrait } from './avatar.ts';
 import { mentionQuery } from './comments.ts';
 import { clear, h } from './dom.ts';
 
@@ -17,10 +18,6 @@ export interface TextMentionsHost {
   userId(): string | null;
   /** Someone was called in the text of this board object (the sticker, not its text layer). */
   mentioned(person: Person, object: NodeId, text: string): void;
-}
-
-function initial(name: string): string {
-  return (name.trim()[0] ?? '?').toUpperCase();
 }
 
 export class TextMentions {
@@ -98,7 +95,7 @@ export class TextMentions {
     const list = this.list;
     clear(list);
     this.found.forEach((p, i) => {
-      const row = h('div', { class: `mention-item${i === this.index ? ' active' : ''}`, role: 'option', 'aria-selected': String(i === this.index) }, h('span', { class: 'comment-avatar' }, initial(p.name)), h('span', {}, p.name));
+      const row = h('div', { class: `mention-item${i === this.index ? ' active' : ''}`, role: 'option', 'aria-selected': String(i === this.index) }, portrait('comment-avatar', p.name, p.avatar), h('span', {}, p.name));
       // pointerdown, not click: the text must not lose its caret first.
       row.addEventListener('pointerdown', (e) => {
         e.preventDefault();

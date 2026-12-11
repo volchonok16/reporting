@@ -6,6 +6,7 @@ import { tr } from '#core';
 import type { Command } from '../commands.ts';
 import type { Editor, ToolId } from '../editor.ts';
 import { formatShortcut } from '../keyboard.ts';
+import { avatarSrc } from './avatar.ts';
 import { clear, h, icon, sparkles } from './dom.ts';
 import { SHAPE_KINDS, STAMPS } from '../board.ts';
 import { editableZoom } from './zoom-input.ts';
@@ -19,7 +20,12 @@ function paintFace(host: HTMLElement, letters: string, avatar: string | undefine
     if (letters) host.textContent = letters;
     return;
   }
-  const img = h('img', { src: avatar, alt: '' }) as HTMLImageElement;
+  const src = avatarSrc(avatar);
+  if (!src) {
+    if (letters) host.textContent = letters;
+    return;
+  }
+  const img = h('img', { src, alt: '' }) as HTMLImageElement;
   img.addEventListener('error', () => {
     host.replaceChildren();
     if (letters) host.textContent = letters;
@@ -545,7 +551,7 @@ export class Toolbar {
    * Who else is in the file now: up to five avatars in their colours, the rest as "+N".
    * A click follows the person; the one being followed gets a ring.
    */
-  setPeers(peers: { id: string; name: string; color: string; role: string }[], following: string | null = null): void {
+  setPeers(peers: { id: string; name: string; color: string; role: string; avatar?: string }[], following: string | null = null): void {
     const ordered = [...peers].sort((a, b) => Number(b.id === following) - Number(a.id === following));
     const initials = (name: string) => (name.trim().split(/\s+/).map((word) => word[0] ?? '').join('').slice(0, 2) || '?').toUpperCase();
     const render = (list: HTMLElement, limit: number, includeSelf: boolean) => {
@@ -559,9 +565,11 @@ export class Toolbar {
         const role = p.role === 'viewer' || p.role === 'commenter' ? tr(' · смотрит') : '';
         const on = p.id === following;
         const title = `${p.name}${role} — ${on ? tr('перестать наблюдать') : tr('наблюдать')}`;
-        list.append(h('button', { class: `peer${on ? ' following' : ''}`, type: 'button', title, 'aria-label': title,
-          'aria-pressed': String(on), style: { background: p.color, outlineColor: p.color }, onclick: () => this.onPeer(p.id),
-        }, initials(p.name)));
+        const button = h('button', { class: `peer${on ? ' following' : ''}${p.avatar ? ' has-photo' : ''}`, type: 'button', title, 'aria-label': title,
+          'aria-pressed': String(on), style: { background: p.avatar ? 'transparent' : p.color, outlineColor: p.color }, onclick: () => this.onPeer(p.id),
+        });
+        paintFace(button, initials(p.name), p.avatar);
+        list.append(button);
       }
       if (ordered.length > limit) {
         const rest = ordered.slice(limit);

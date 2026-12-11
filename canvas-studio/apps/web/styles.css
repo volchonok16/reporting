@@ -4993,6 +4993,25 @@ html:has(#app.app) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+.account-button.has-photo,
+.home-avatar.has-photo,
+.peer.has-photo {
+  background: transparent;
+  padding: 0;
+  overflow: hidden;
+}
+.account-button img,
+.home-avatar img,
+.peer img,
+.share-avatar img,
+.share-suggest img,
+.comment-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  display: block;
+}
 .files-upload {
   display: flex;
   align-items: center;
@@ -5134,6 +5153,7 @@ a.home-brand:hover {
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 700;
+  overflow: hidden;
 }
 .home-avatar.signed-in {
   background: var(--accent);
@@ -5972,12 +5992,67 @@ a.home-brand:hover {
   padding-bottom: 6px;
 }
 .share-invite {
+  position: relative;
+  z-index: 3;
   display: flex;
   gap: 6px;
 }
-.share-email {
+.share-email-wrap {
+  position: relative;
   flex: 1;
   min-width: 0;
+}
+.share-email {
+  width: 100%;
+  min-width: 0;
+}
+.share-suggest {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 220px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.share-suggest[hidden] {
+  display: none;
+}
+.share-suggest button {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.share-suggest button > span {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+.share-suggest button strong {
+  font-weight: 600;
+}
+.share-suggest button small {
+  color: var(--muted, #666);
+  font-size: 11px;
+}
+.share-suggest button:hover,
+.share-suggest button.active {
+  background: var(--hover, #f4f4f4);
 }
 .share-select {
   height: 32px;
@@ -6027,6 +6102,7 @@ a.home-brand:hover {
   color: var(--accent);
   font-size: 12px;
   font-weight: 700;
+  overflow: hidden;
 }
 .share-person-text {
   display: flex;
@@ -6134,7 +6210,7 @@ a.home-brand:hover {
   .share-invite {
     flex-wrap: wrap;
   }
-  .share-email {
+  .share-email-wrap {
     flex-basis: 100%;
   }
 }
@@ -7357,6 +7433,13 @@ button.peer:hover {
   color: var(--accent);
   font-size: 11px;
   font-weight: 700;
+  overflow: hidden;
+}
+.comment-pin .comment-avatar {
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  color: #fff;
 }
 .comment-author {
   font-weight: var(--weight-strong);
