@@ -130,7 +130,7 @@ Workbook (ЗНИ, B2B, Staffing, Планирование, Voice) отражён
 
 | Переменная | Файл |
 |------------|------|
-| `TFS_ECT_ACCEPTANCE_TYPE_VALUES` | `config.py` |
+| `TFS_ECT_ACCEPTANCE_FIELD` | `config.py` |
 | `GOOGLE_SHEETS_WORKBOOK_CACHE_TTL_SECONDS` | упомянут в docker.md, не в compose |
 | `SYNC_BUTTON_COOLDOWN_SECONDS`, `OUTBOUND_HTTP_PROXY` | `config.py` |
 | `TFS_BATCH_SIZE`: compose default 100 vs `.env.example` 200 | расхождение не отмечено |
@@ -193,7 +193,7 @@ Workbook (ЗНИ, B2B, Staffing, Планирование, Voice) отражён
 - [x] README: ссылка на auth-and-roles, MinIO private
 - [x] glossary / database-overview / docker: сессии, ACL, SSO, фото
 - [ ] database-overview: актуальный счётчик таблиц + views
-- [x] glossary + data-dictionary: `ect_acceptance`, `ect_acceptance_manual`, `TFS_ECT_ACCEPTANCE_TYPE_VALUES`
+- [x] glossary + data-dictionary: `ect_acceptance`, `ect_acceptance_manual`, `TFS_ECT_ACCEPTANCE_FIELD`
 - [ ] сверить UI roadmap (Staffing) с [auth-and-roles.md](auth-and-roles.md)
 
 ### Средний объём (полдня)

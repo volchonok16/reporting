@@ -169,9 +169,9 @@ class ChangeRequestOut(BaseModel):
     roadmapPriority: Literal["red", "yellow", "green"] | None = None
     roadmapComment: str | None = None
     ectResourceReservation: bool = False
-    ectAcceptance: bool = False
+    ectAcceptance: str | None = None
     ectAcceptanceManual: bool = False
-    ectAcceptanceTfs: bool = False
+    ectAcceptanceTfs: str | None = None
     hasUc: bool = False
     linkedEnvironments: list[LinkedEnvironmentOut] = Field(default_factory=list)
     errors: list[LinkedErrorOut] = Field(default_factory=list)
@@ -494,9 +494,9 @@ class DigitalPlanUcUpdateIn(BaseModel):
 
 
 class EctAcceptanceUpdateIn(BaseModel):
-    ectAcceptance: bool | None = Field(
+    ectAcceptance: str | None = Field(
         default=None,
-        description="Приемка ЕЦТ: true/false — ручное значение; null вместе с clearManual — сброс к TFS",
+        description="Приемка ЕЦТ: одно из «С приемкой ЕЦТ», «не требуется», «Анализ»; null вместе с clearManual — сброс к TFS",
     )
     clearManual: bool = Field(
         default=False,

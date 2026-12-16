@@ -153,8 +153,8 @@
 | triage | Microsoft.VSTS.Common.Triage | Triage ЗНИ (для метрики «Скоро запуск» на BE Analytics) |
 | pilot_transitions | TFS updates | Переходы в «Пилот»: `[{at, status}]` |
 | ect_resource_reservation | WIQL WorkItemLinks (Related) | `true` / `false`: у ЗНИ есть Related на элемент «Бронь ресурсов» (колонка «Бронь ресурса ЕЦТ», `ДА` / `НЕТ`) |
-| ect_acceptance | WIQL WorkItemLinks (Related) | `true` / `false` из TFS: Related на тип «Приемка ЕЦТ» |
-| ect_acceptance_manual | UI / PATCH ect-acceptance | Ручной override; если ключ есть — в колонке «Приемка ЕЦТ» показывается он и подсвечивается |
+| ect_acceptance | `Tele2.ECTaccept` | Поле «Приемка ЕЦТ» на ЗНИ и других элементах, где оно есть: `С приемкой ЕЦТ`, `не требуется`, `Анализ`. Не связано с «Бронь ресурсов» |
+| ect_acceptance_manual | UI / PATCH ect-acceptance | Ручной override. Если ключ есть — в колонке показывается он. Мятная подсветка, только если значение не совпадает с TFS |
 
 ## app_maintenance — режим обслуживания
 

@@ -2279,6 +2279,8 @@ input.zni-field-overdue.zni-field-derived {
 
 .zni-ect-acceptance-select {
   height: var(--btn-height);
+  width: max-content;
+  max-width: 100%;
   padding: 0 8px;
   border: 2px solid var(--border-strong, var(--text-primary));
   border-radius: 999px;

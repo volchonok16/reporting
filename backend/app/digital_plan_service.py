@@ -10,11 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.boards import board_by_code, ensure_boards_loaded
-from app.ect_acceptance import (
-    ect_acceptance_from_task,
-    ect_acceptance_manual_from_task,
-    ect_acceptance_tfs_from_task,
-)
+from app.ect_acceptance import normalize_ect_acceptance
 from app.models import Task
 from app.schemas import ChangeRequestOut, DigitalPlanOut
 from app.tag_filters import DIGITAL_BOARD_CODE
@@ -37,8 +33,9 @@ def preserve_digital_plan_fields_in_extra(
     if has_uc is True or has_uc is False:
         new_extra["has_uc"] = has_uc
     # Ручная «Приемка ЕЦТ» не должна пропасть при upsert ЗНИ.
-    if "ect_acceptance_manual" in existing_extra:
-        new_extra["ect_acceptance_manual"] = existing_extra["ect_acceptance_manual"]
+    manual_acceptance = normalize_ect_acceptance(existing_extra.get("ect_acceptance_manual"))
+    if isinstance(existing_extra.get("ect_acceptance_manual"), str) and manual_acceptance:
+        new_extra["ect_acceptance_manual"] = manual_acceptance
 
 
 def has_uc_from_task(task: Task) -> bool:

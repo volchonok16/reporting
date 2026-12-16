@@ -1,11 +1,17 @@
+export const ECT_ACCEPTANCE_VALUES = [
+  'С приемкой ЕЦТ',
+  'не требуется',
+  'Анализ',
+] as const
+
 type EctAcceptanceFieldProps = {
   itemNumber: string
-  value: boolean
+  value: string | null
   manual: boolean
-  tfsValue: boolean
+  tfsValue: string | null
   disabled?: boolean
   saving?: boolean
-  onChange: (value: boolean) => void
+  onChange: (value: string) => void
   onReset?: () => void
 }
 
@@ -20,32 +26,38 @@ export function EctAcceptanceField({
   onReset,
 }: EctAcceptanceFieldProps) {
   const selectId = `zni-ect-acceptance-${itemNumber}`
-  const tfsLabel = tfsValue ? 'Да' : 'Нет'
-  const title = manual
-    ? `Изменено вручную. В TFS: ${tfsLabel}. Можно сбросить к значению из TFS.`
+  const diverged = manual && (value || '') !== (tfsValue || '')
+  const tfsLabel = tfsValue || 'пусто'
+  const title = diverged
+    ? `Ваше значение сохранено. В TFS: ${tfsLabel}. Можно сбросить к значению из TFS.`
     : `Из TFS: ${tfsLabel}`
 
   return (
     <div
-      className={`zni-ect-acceptance${manual ? ' zni-ect-acceptance-manual' : ''}`}
+      className={`zni-ect-acceptance${diverged ? ' zni-ect-acceptance-manual' : ''}`}
       title={title}
     >
       <select
         id={selectId}
         className="zni-ect-acceptance-select"
-        value={value ? 'yes' : 'no'}
+        value={value || ''}
         disabled={disabled || saving}
         aria-label="Приемка ЕЦТ"
         onClick={(event) => event.stopPropagation()}
         onChange={(event) => {
-          const next = event.target.value === 'yes'
-          if (next !== value || !manual) onChange(next)
+          const next = event.target.value
+          if (!next || next === value) return
+          onChange(next)
         }}
       >
-        <option value="no">Нет</option>
-        <option value="yes">Да</option>
+        {!value ? <option value="">—</option> : null}
+        {ECT_ACCEPTANCE_VALUES.map((option) => (
+          <option key={option} value={option}>
+            {option}
+          </option>
+        ))}
       </select>
-      {manual && onReset ? (
+      {diverged && onReset ? (
         <button
           type="button"
           className="zni-ect-acceptance-reset"

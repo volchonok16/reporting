@@ -79,9 +79,9 @@ type ChangeRequest = {
   businessGoal?: string | null
   businessValue?: number | null
   ectResourceReservation?: boolean
-  ectAcceptance?: boolean
+  ectAcceptance?: string | null
   ectAcceptanceManual?: boolean
-  ectAcceptanceTfs?: boolean
+  ectAcceptanceTfs?: string | null
   linkedEnvironments?: LinkedEnvironment[]
   errors: LinkedError[]
   externalPriority?: string | null
@@ -1361,21 +1361,18 @@ export default function Dashboard({
 
   const saveEctAcceptance = async (
     item: ChangeRequest,
-    next: boolean | null,
+    next: string | null,
     clearManual = false,
   ) => {
     if (isErrorRow(item)) return
-    const current = item.ectAcceptance === true
+    const current = item.ectAcceptance || ''
     if (!clearManual && next === current && item.ectAcceptanceManual) return
-    if (!clearManual && next === current && !item.ectAcceptanceManual) {
-      /* first manual save of the same value still marks as manual */
-    }
     const saveKey = `${item.number}:ectAcceptance`
     setSavingExternalKey(saveKey)
     try {
       const body = clearManual
         ? { clearManual: true, ectAcceptance: null }
-        : { ectAcceptance: next === true }
+        : { ectAcceptance: next }
       const response = await apiFetch(`/api/tasks/${encodeURIComponent(item.number)}/ect-acceptance`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -1394,9 +1391,9 @@ export default function Dashboard({
             row.number === updated.number
               ? {
                   ...row,
-                  ectAcceptance: updated.ectAcceptance === true,
+                  ectAcceptance: updated.ectAcceptance || null,
                   ectAcceptanceManual: updated.ectAcceptanceManual === true,
-                  ectAcceptanceTfs: updated.ectAcceptanceTfs === true,
+                  ectAcceptanceTfs: updated.ectAcceptanceTfs || null,
                 }
               : row,
           ),
@@ -1842,7 +1839,7 @@ export default function Dashboard({
                   />
                   <PlainColumnHeader
                     label="Приемка ЕЦТ"
-                    title="Связь с типом «Приемка ЕЦТ» в TFS. Ручное изменение подсвечивается; синк TFS не затирает ручное значение."
+                    title="Поле «Приемка ЕЦТ» из TFS. Ручное значение сохраняется; если оно не совпадает с TFS, ячейка подсвечивается."
                     columnKey="acceptance"
                     columnWidth={columnWidths.acceptance}
                     onColumnResize={handleColumnResize}
@@ -2007,9 +2004,9 @@ export default function Dashboard({
                         {!isErrorRow(item) ? (
                           <EctAcceptanceField
                             itemNumber={item.number}
-                            value={item.ectAcceptance === true}
+                            value={item.ectAcceptance || null}
                             manual={item.ectAcceptanceManual === true}
-                            tfsValue={item.ectAcceptanceTfs === true}
+                            tfsValue={item.ectAcceptanceTfs || null}
                             saving={savingExternalKey === `${item.number}:ectAcceptance`}
                             onChange={(next) => void saveEctAcceptance(item, next)}
                             onReset={() => void saveEctAcceptance(item, null, true)}

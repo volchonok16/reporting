@@ -37,11 +37,11 @@ from app.iteration_plan import (
 )
 from app.models import Task, ZniExternalData
 from app.roadmap_priority_service import roadmap_comment_from_task, roadmap_priority_from_task
-from app.digital_plan_service import (
+from app.digital_plan_service import has_uc_from_task
+from app.ect_acceptance import (
     ect_acceptance_from_task,
     ect_acceptance_manual_from_task,
     ect_acceptance_tfs_from_task,
-    has_uc_from_task,
 )
 from app.zni_external_data_service import actual_period_editable_statuses, load_external_data_by_task_ids
 from app.completed_metrics import effective_closed_date, has_customer_name

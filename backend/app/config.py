@@ -68,10 +68,10 @@ class Settings(BaseSettings):
         alias="TFS_RESOURCE_RESERVATION_TYPE_VALUES",
         description="Тип TFS «Бронь ресурсов» для колонки «Бронь ресурса ЕЦТ».",
     )
-    tfs_ect_acceptance_type_values: str = Field(
-        default="Приемка ЕЦТ",
-        alias="TFS_ECT_ACCEPTANCE_TYPE_VALUES",
-        description="Тип TFS «Приемка ЕЦТ» для колонки «Приемка ЕЦТ» на План digital.",
+    tfs_ect_acceptance_field: str = Field(
+        default="Tele2.ECTaccept",
+        alias="TFS_ECT_ACCEPTANCE_FIELD",
+        description="Поле TFS «Приемка ЕЦТ» на запросе на изменение и других элементах, где оно есть.",
     )
     tfs_pilot_state_values: str = Field(
         default="Пилот,Pilot",
@@ -381,12 +381,8 @@ class Settings(BaseSettings):
 
     @computed_field
     @property
-    def ect_acceptance_type_list(self) -> list[str]:
-        return [
-            item.strip()
-            for item in self.tfs_ect_acceptance_type_values.split(",")
-            if item.strip()
-        ]
+    def ect_acceptance_field_name(self) -> str:
+        return (self.tfs_ect_acceptance_field or "Tele2.ECTaccept").strip() or "Tele2.ECTaccept"
 
     @computed_field
     @property
