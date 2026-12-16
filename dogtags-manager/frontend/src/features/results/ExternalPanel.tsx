@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { randomUUID } from '../../randomUUID';
 import { api, type Api } from '../../api/client';
 import { Alert } from '../../components/Alert';
 import { Button } from '../../components/Button';
@@ -56,12 +57,12 @@ export function ExternalPanel({ artifact, bundle, session, disabled, onDirty, di
   function choose(value: Api['ExternalAttemptState']) { if (dirty) { setError('Сохраните результат или отмените ввод перед выбором другой отправки.'); return; } if (activeAttempt.current === value.id) return; evidenceRead.current += 1; activeAttempt.current = value.id; setAttempt(value); setEvents(undefined); }
   async function sent() {
     if (!sentReason.trim()) { setError('Укажите основание и обстоятельства отправки конкретного CSV.'); return; }
-    if (await directMutation({ kind: 'attempt', body: { operation_id: crypto.randomUUID(), artifact_id: artifact.id, artifact_set_id: bundle.artifact_set_id!, manifest_hash: bundle.manifest_hash!, reason: sentReason, predecessor_ids: predecessors.map(value => value.id) } })) { setSentReason(''); setPredecessors([]); setRefresh(n => n + 1); }
+    if (await directMutation({ kind: 'attempt', body: { operation_id: randomUUID(), artifact_id: artifact.id, artifact_set_id: bundle.artifact_set_id!, manifest_hash: bundle.manifest_hash!, reason: sentReason, predecessor_ids: predecessors.map(value => value.id) } })) { setSentReason(''); setPredecessors([]); setRefresh(n => n + 1); }
   }
   async function save() {
     if (!attempt || !reason.trim()) { setError('Выберите сохранённую отправку и укажите основание результата.'); return; }
     if (coverage === 'ROWS' && !selected.length) { setError('Выберите точные строки файла, к которым относится результат.'); return; }
-    if (await directMutation({ kind: 'evidence', attemptId: attempt.id, body: { operation_id: crypto.randomUUID(), outcome, coverage: outcome === 'PARTIAL' ? 'UNKNOWN' : coverage, export_row_ids: coverage === 'ROWS' && outcome !== 'PARTIAL' ? selected : [], reason, origin: 'MANUAL', expected_snapshot_version: rows?.snapshot_version } })) { setReason(''); setSelected([]); setTouched(false); setRefresh(n => n + 1); onEvidence?.(); }
+    if (await directMutation({ kind: 'evidence', attemptId: attempt.id, body: { operation_id: randomUUID(), outcome, coverage: outcome === 'PARTIAL' ? 'UNKNOWN' : coverage, export_row_ids: coverage === 'ROWS' && outcome !== 'PARTIAL' ? selected : [], reason, origin: 'MANUAL', expected_snapshot_version: rows?.snapshot_version } })) { setReason(''); setSelected([]); setTouched(false); setRefresh(n => n + 1); onEvidence?.(); }
   }
   return <section className="hub-section" data-testid="external-panel">
     <h3 className="block-title">Внешняя загрузка: {artifact.role}</h3><p>{artifact.download_filename}</p>

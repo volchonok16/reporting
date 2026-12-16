@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { randomUUID } from '../../randomUUID';
 import { api, ApiFailure, type Api } from '../../api/client';
 import { Alert } from '../../components/Alert';
 import { Button } from '../../components/Button';
@@ -69,11 +70,11 @@ export function ReferenceDirectory({ session, onDirty }: Props) {
   }
   function savePartners() {
     if (!data || !editable || partnerName || hasZeroFlags || (!partnerDirty && data.rules_ready)) return;
-    void execute({ kind: 'partners', body: { operation_id: crypto.randomUUID(), expected_token: data.token, profiles } });
+    void execute({ kind: 'partners', body: { operation_id: randomUUID(), expected_token: data.token, profiles } });
   }
   function saveMnemonic() {
     if (!data || !draft || !editable || !draft.code.trim() || !mnemonicDirty) return;
-    void execute({ kind: 'mnemonic', body: { operation_id: crypto.randomUUID(), expected_token: data.token,
+    void execute({ kind: 'mnemonic', body: { operation_id: randomUUID(), expected_token: data.token,
       action: draft.id ? 'edit' : 'add', mnemonic_id: draft.id, code: draft.code, description: draft.description } });
   }
   function open(item?: Mnemonic) {
@@ -147,6 +148,6 @@ export function ReferenceDirectory({ session, onDirty }: Props) {
           pagination={<Pagination label="Мнемоника" next={page.next_cursor} disabled={busy || !!draft} load={async after => { const offset = Number(after ?? 0), items = data.mnemonics.slice(offset, offset + 500); return { after: offset, items, next_cursor: offset + items.length < data.mnemonics.length ? offset + items.length : null }; }} onLoad={setPage} />} />
       </section>}
     </>}
-    {deletion && <ConfirmDialog title={`Удалить мнемонику «${deletion.code}»?`} busy={busy} onCancel={() => { if (!pending) setDeletion(undefined); }} onConfirm={() => { if (data && editable) void execute({ kind: 'mnemonic', body: { operation_id: crypto.randomUUID(), expected_token: data.token, action: 'delete', mnemonic_id: deletion.id, description: '' } }); }} />}
+    {deletion && <ConfirmDialog title={`Удалить мнемонику «${deletion.code}»?`} busy={busy} onCancel={() => { if (!pending) setDeletion(undefined); }} onConfirm={() => { if (data && editable) void execute({ kind: 'mnemonic', body: { operation_id: randomUUID(), expected_token: data.token, action: 'delete', mnemonic_id: deletion.id, description: '' } }); }} />}
   </div>;
 }

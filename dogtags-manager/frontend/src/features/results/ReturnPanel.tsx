@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { randomUUID } from '../../randomUUID';
 import { api, object, string, type Api, type Correction, type Revision } from '../../api/client';
 import { Alert } from '../../components/Alert';
 import { Button } from '../../components/Button';
@@ -123,7 +124,7 @@ export function ReturnPanel({ compact = false, restoredRetry, intake, session, d
     if (!reason.trim()) { setError('Укажите основание повторной подготовки.'); return; }
     if (Object.values(successReasons).some(value => !value.trim())) { setError('Для каждой успешной строки нужно отдельное основание повторной отправки либо уберите её из выбора.'); return; }
     const ok = await mutate({ action: 'return.retry', intakeId: id, caseId: target.case_id, body: {
-      operation_id: crypto.randomUUID(), assessment_id: detail.assessment!.id, expected_revision_id: target.expected_revision_id!, expected_snapshot_version: detail.snapshot_version,
+      operation_id: randomUUID(), assessment_id: detail.assessment!.id, expected_revision_id: target.expected_revision_id!, expected_snapshot_version: detail.snapshot_version,
       retry_revision_id: retry?.revision_id, reason, corrections, success_reasons: successReasons,
     } });
     if (ok) {

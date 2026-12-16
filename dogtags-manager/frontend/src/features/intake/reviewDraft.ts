@@ -1,4 +1,5 @@
 import type { Api, Correction, Revision } from '../../api/client';
+import { randomUUID } from '../../randomUUID';
 import { suggestMsisdnPrefix, validateFields, type FieldIssue } from '../hub/validateFields.ts';
 import type { OperationCommand } from '../results/model';
 
@@ -61,7 +62,7 @@ export async function applyReviewDraft(draft: ReviewDraft, revision: Revision, o
     const final = current.corrections.length <= 100 && current.selections.length <= 100;
     const command: NonNullable<ReviewDraft['pending']> = current.pending ?? {
       action: final ? 'processing.save_start' : 'revision.save', caseId: revision.case_id,
-      body: { operation_id: crypto.randomUUID(), expected_revision_id: current.revisionId, source_asset_id: revision.source.id,
+      body: { operation_id: randomUUID(), expected_revision_id: current.revisionId, source_asset_id: revision.source.id,
         corrections: current.corrections.slice(0, 100), row_selections: current.selections.slice(0, 100), overrides: final ? overrides : [], ...(current.prefixMsisdn ? { prefix_msisdn: true } : {}) },
     };
     current = { ...current, pending: command }; checkpoint(current);

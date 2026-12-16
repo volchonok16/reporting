@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { randomUUID } from '../../randomUUID';
 import { createPortal } from 'react-dom';
 import { api, boolean, canChooseDownloadLocation, object, string, type Api, type Correction, type Override, type Revision } from '../../api/client';
 import { Alert } from '../../components/Alert';
@@ -319,7 +320,7 @@ export function ResultPanel({ intake, session, disabled, onDirty, mutate, direct
   }
   async function approve() {
     if (!artifacts?.artifact_set_id || !artifacts.manifest_hash || dirty || locked || !approval?.current) return;
-    if (await mutate({ action: 'package.approve', caseId: c, body: { operation_id: crypto.randomUUID(), expected_revision_id: r, manifest_hash: artifacts.manifest_hash } })) {
+    if (await mutate({ action: 'package.approve', caseId: c, body: { operation_id: randomUUID(), expected_revision_id: r, manifest_hash: artifacts.manifest_hash } })) {
       setRevisionReads(value => value + 1); setStep(3);
     }
   }
@@ -396,7 +397,7 @@ export function ResultPanel({ intake, session, disabled, onDirty, mutate, direct
     setApplying(true);
     try {
       const accepted = await mutate({ action: 'processing.save_start', caseId: c,
-        body: { operation_id: crypto.randomUUID(), expected_revision_id: r,
+        body: { operation_id: randomUUID(), expected_revision_id: r,
           source_asset_id: revision.source.id, bulk_labels: labels } });
       if (accepted) {
         setBulkLabels(undefined);

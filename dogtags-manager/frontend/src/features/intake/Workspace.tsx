@@ -1,4 +1,5 @@
 import { SourceDownload } from '../../components/SourceDownload';
+import { randomUUID } from '../../randomUUID';
 import { appPath } from '../../reporting';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiFailure, object, readSession, string, type Api } from '../../api/client';
@@ -224,7 +225,7 @@ export function Workspace() {
     const operation = uploadMode === 'whitemav' ? 'WHITEMAV' : uploadMode === 'repair' ? 'REPAIR' : undefined;
     const scopePartner = (uploadMode === 'whitemav' ? undefined : partner) as Decisions['partner']; setError(''); setPollError(''); busyRef.current = true; setBusy(true); setUploading(true);
     try { await Promise.all(Array.from(files).map(async file => {
-      const id = crypto.randomUUID(); retryFiles.set(id, file);
+      const id = randomUUID(); retryFiles.set(id, file);
       await execute({ id, action: 'intake.upload', caseId: null, filename: file.name, partner: scopePartner || undefined, operation, whitemavInn: operation === 'WHITEMAV' ? whitemavInn : undefined, state: 'unknown' }, () => api.intakeUpload(session.csrf_token, id, file, scopePartner || undefined, operation, operation === 'WHITEMAV' ? whitemavInn : undefined));
     })); setChosenFiles([]); } finally { busyRef.current = false; setBusy(false); setUploading(false); }
   }
@@ -255,7 +256,7 @@ export function Workspace() {
     if (!selected || !session || busyRef.current || pendingRef.current.some(value => value.intakeId === selected.intake.id)) return;
     const value = selected; busyRef.current = true; setBusy(true); setError('');
     const command: OperationCommand = { action: 'intake.decisions', intakeId: value.intake.id, caseId: value.intake.case_id,
-      body: { operation_id: crypto.randomUUID(), expected_version_id: value.version.id, decisions } };
+      body: { operation_id: randomUUID(), expected_version_id: value.version.id, decisions } };
     const p: Pending = { id: command.body.operation_id, action: command.action, caseId: command.caseId, intakeId: value.intake.id, command, state: 'unknown' };
     try { if (await execute(p, () => sendOperation(session.csrf_token, command))) { dirty.current = false; setDecisionDirty(false); setManualDecisions(false); setDecisionReset(n => n + 1); await refreshSelected(value.intake.id); } }
     finally { busyRef.current = false; setBusy(false); }
@@ -307,7 +308,7 @@ export function Workspace() {
     if (!session || !canEdit || dirty.current || busyRef.current || pendingRef.current.length) return;
     busyRef.current = true; setBusy(true); setError('');
     const command: OperationCommand = { action: 'intake.archive', intakeId: value.intake.id, caseId: value.intake.case_id,
-      body: { operation_id: crypto.randomUUID(), expected_version_id: value.version.id, expected_deleted_at: value.intake.deleted_at ?? null, deleted: true } };
+      body: { operation_id: randomUUID(), expected_version_id: value.version.id, expected_deleted_at: value.intake.deleted_at ?? null, deleted: true } };
     try { await execute({ id: command.body.operation_id, action: command.action, caseId: command.caseId, intakeId: value.intake.id, filename: value.source.filename, command, state: 'unknown' }, () => sendOperation(session.csrf_token, command)); }
     finally { busyRef.current = false; setBusy(false); }
   }

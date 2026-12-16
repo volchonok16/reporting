@@ -1,4 +1,5 @@
 import { appPath } from '../../reporting';
+import { randomUUID } from '../../randomUUID';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, boolean, canChooseDownloadLocation, number, object, readSession, string, type Api, type Correction, type Override, type Revision } from '../../api/client';
 import { Alert } from '../../components/Alert';
@@ -272,7 +273,7 @@ export function Hub() {
   }
   async function mutate(actionName: string, caseId: string | null, execute: Pending['execute']) {
     if (caseLoadingRef.current || busyRef.current || pendingRef.current || !session?.authenticated) return;
-    const action: Pending = { id: crypto.randomUUID(), action: actionName, caseId, execute, epoch: epoch.current, status: 'unknown' };
+    const action: Pending = { id: randomUUID(), action: actionName, caseId, execute, epoch: epoch.current, status: 'unknown' };
     busyRef.current = true; pendingRef.current = action; setPending(action); setBusy(actionName); setError('');
     try { await acceptOperation(await execute(session.csrf_token, action.id), action); }
     catch (e) {

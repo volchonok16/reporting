@@ -1,4 +1,5 @@
 import { SourceDownload } from '../../components/SourceDownload';
+import { randomUUID } from '../../randomUUID';
 import { useEffect, useRef, useState } from 'react';
 import { api, type Api } from '../../api/client';
 import { Alert } from '../../components/Alert';
@@ -34,7 +35,7 @@ export function RegistryPanel({ session, disabled, onDirty, directMutation }: { 
   }
   async function resolve() {
     if (!entry || !page || !chosen || !reason.trim() || !included.includes(chosen)) { setError('Отметьте все действующие противоречащие свидетельства, выберите подтверждённое и укажите основание сверки.'); return; }
-    if (await directMutation({ kind: 'resolution', body: { operation_id: crypto.randomUUID(), entry_id: entry.id, evidence_ids: included, chosen_event_id: chosen, expected_snapshot_version: page.snapshot_version, reason } })) { setReason(''); setChosen(''); setIncluded([]); setEntry(undefined); setRefresh(n => n + 1); }
+    if (await directMutation({ kind: 'resolution', body: { operation_id: randomUUID(), entry_id: entry.id, evidence_ids: included, chosen_event_id: chosen, expected_snapshot_version: page.snapshot_version, reason } })) { setReason(''); setChosen(''); setIncluded([]); setEntry(undefined); setRefresh(n => n + 1); }
   }
   return <section className="hub-section" data-testid="registry-panel"><h2 className="block-title">Реестр подготовленных и применённых данных</h2>
     <div className="action-strip"><Button disabled={disabled} onClick={() => setRefresh(n => n + 1)}>Перечитать внешнее состояние</Button></div>
