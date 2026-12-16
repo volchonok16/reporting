@@ -112,6 +112,7 @@
 | `app_maintenance` | Singleton: режим обслуживания (`enabled`, `message`, `allow_admin`) + массовый logout через очистку `auth_session` |
 | `org_user` | Учётные записи сотрудников (email/пароль; `voice_only` — только вкладка Voice; `must_change_password` — обязательная смена пароля при входе) |
 | `org_password_reset` | Одноразовые коды самостоятельного сброса пароля (хеш, 15 минут) |
+| `security_event` | Журнал входа, блокировки на 5 минут, выхода и смены пароля. Записи не удаляются через API |
 | `app_page` | Справочник вкладок reporting (`page_key` = `SheetId`, в том числе `docplan` — «Доска») |
 | `docplan_board` | Общая доска вкладки «Доска»; `owner_id` → `org_user` |
 | `docplan_board_member` | Участник доски (`editor` / другая роль) |

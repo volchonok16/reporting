@@ -9,14 +9,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.org_models import ORG_USER_STATUS_ACTIVE, Employee, OrgPasswordReset, OrgUser
-from app.org_password import hash_password, verify_password
+from app.org_password import hash_password, password_policy_error, verify_password
 from app.password_reset_mail import MailNotConfigured, MailSendError, send_reset_code
 
 CODE_TTL = timedelta(minutes=15)
 REQUEST_WINDOW = timedelta(hours=1)
 REQUEST_LIMIT = 5
 VERIFY_ATTEMPT_LIMIT = 10
-MIN_PASSWORD_LENGTH = 8
 # Одинаковый ответ при любом исходе запроса — без enumeration.
 CODE_SENT = "Если учётная запись существует, код отправлен на почту."
 CODE_BAD = "Код неверный или истёк."
@@ -146,8 +145,9 @@ def confirm_password_reset(
     password = new_password.strip()
     if password != new_password_repeat.strip():
         raise PasswordResetError("Пароли не совпадают.")
-    if len(password) < MIN_PASSWORD_LENGTH:
-        raise PasswordResetError("Новый пароль должен быть не короче 8 символов.")
+    policy = password_policy_error(password)
+    if policy:
+        raise PasswordResetError(policy)
     login = new_login.strip()
     if "@" not in login:
         raise PasswordResetError("Укажите новый логин — почту учётной записи.")
@@ -188,5 +188,7 @@ def confirm_password_reset(
         )
         .values(consumed_at=now)
     )
+    from app.security_audit import record_password_changed
+    record_password_changed(db, login=user.email, org_user_id=user.id, detail="Пароль сменён по коду сброса")
     db.commit()
     return login

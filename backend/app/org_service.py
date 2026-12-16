@@ -34,7 +34,7 @@ from app.org_models import (
     OrgUser,
     TeamRole,
 )
-from app.org_password import hash_password, verify_password
+from app.org_password import hash_password, password_policy_error, verify_password
 from app.org_photo_service import delete_photo_file, photo_public_url, save_employee_photo
 from app.org_vacation_overlap import list_blocked_partner_ids, load_blocked_partner_ids_map, replace_blocked_partners
 from app.org_schemas import (
@@ -90,6 +90,12 @@ def _must_change_for_password(password: str, *, force: bool | None = None) -> bo
     if force is False:
         return password.strip() == DEFAULT_NEW_EMPLOYEE_PASSWORD
     return password.strip() == DEFAULT_NEW_EMPLOYEE_PASSWORD
+
+
+def _require_password_policy(password: str) -> None:
+    message = password_policy_error(password)
+    if message:
+        raise HTTPException(status_code=400, detail=message)
 
 
 def _reject_temporary_password(password: str) -> None:
@@ -363,8 +369,7 @@ def _create_org_user(
     existing = db.scalar(select(OrgUser).where(func.lower(OrgUser.email) == normalized))
     if existing:
         raise HTTPException(status_code=400, detail="Пользователь с таким email уже существует.")
-    if len(password) < 8:
-        raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
+    _require_password_policy(password)
     user = OrgUser(
         email=normalized,
         password_hash=hash_password(password),
@@ -678,8 +683,7 @@ def update_employee(
     if data.userCanExportZni is not None and emp.user:
         emp.user.can_export_zni = bool(data.userCanExportZni)
     if data.userPassword and emp.user:
-        if len(data.userPassword) < 8:
-            raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
+        _require_password_policy(data.userPassword)
         emp.user.password_hash = hash_password(data.userPassword)
         # Обязательная смена только при сбросе/задании пароля (не при обычном PATCH карточки).
         emp.user.must_change_password = _must_change_for_password(
@@ -691,8 +695,7 @@ def update_employee(
                 status_code=400,
                 detail="Нельзя задать пароль: у сотрудника не указан email для учётной записи.",
             )
-        if len(data.userPassword) < 8:
-            raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
+        _require_password_policy(data.userPassword)
         user = _create_org_user(
             db,
             email=emp.email,
@@ -1176,8 +1179,7 @@ def change_password(db: Session, org_user_id: int | None, app_login: str | None,
         raise HTTPException(status_code=400, detail="Задайте новый пароль.")
     if data.newPassword != data.newPasswordRepeat:
         raise HTTPException(status_code=400, detail="Новые пароли не совпадают.")
-    if len(data.newPassword) < 8:
-        raise HTTPException(status_code=400, detail="Новый пароль должен быть не короче 8 символов.")
+    _require_password_policy(data.newPassword)
     _reject_temporary_password(data.newPassword)
 
     user: OrgUser | None = None
@@ -1203,6 +1205,8 @@ def change_password(db: Session, org_user_id: int | None, app_login: str | None,
 
     user.password_hash = hash_password(data.newPassword)
     user.must_change_password = False
+    from app.security_audit import record_password_changed
+    record_password_changed(db, login=user.email, org_user_id=user.id, detail="Пользователь сменил пароль")
     db.commit()
 
 
@@ -1267,8 +1271,7 @@ def update_org_user_account(db: Session, user_id: int, data: OrgUserUpdateIn) ->
         if emp:
             emp.email = normalized
     if data.password:
-        if len(data.password) < 8:
-            raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
+        _require_password_policy(data.password)
         user.password_hash = hash_password(data.password)
         user.must_change_password = _must_change_for_password(
             data.password, force=data.mustChangePassword

@@ -719,7 +719,7 @@
 | certbot | `scripts/production.sh` | Let's Encrypt (`CERTBOT_DOMAINS`) |
 | FineBI | JDBC → Postgres | Views `v_*` |
 
-Аутентификация: `POST /api/auth/login` — логин и пароль (`org_user` или `APP_AUTH_USERS`), с rate limit. Выгрузка из TFS идёт серверным `TFS_SYNC_PAT`, свой PAT на вход не принимается. Сессия — `auth_session`, заголовок `X-Session-Id` (TTL — `SESSION_TTL_HOURS`). Секреты TFS не отдаются клиенту. Данные API (ЗНИ, продукты, статус, …) и SSO Voice/Симметрики требуют сессию и page ACL — см. [auth-and-roles.md](auth-and-roles.md).
+Аутентификация: `POST /api/auth/login` — логин и пароль (`org_user` или `APP_AUTH_USERS`), с rate limit. Три неверных пароля блокируют логин на 5 минут (`security_event`). Выгрузка из TFS идёт серверным `TFS_SYNC_PAT`, свой PAT на вход не принимается. Сессия — `auth_session`, заголовок `X-Session-Id` (TTL — `SESSION_TTL_HOURS`). Секреты TFS не отдаются клиенту. Данные API (ЗНИ, продукты, статус, …) и SSO Voice/Симметрики требуют сессию и page ACL — см. [auth-and-roles.md](auth-and-roles.md).
 
 ### Метрики дашборда
 
@@ -808,6 +808,23 @@ API (только `canManageOrg`): `GET/PATCH /api/admin/maintenance`, `POST /ap
 Связь: `employee.user_id` → `org_user.id`. Вход по email/паролю через `POST /api/auth/login` (режим app_user).
 
 Самостоятельный сброс (только `org_user`, не учётки из `APP_AUTH_USERS`): `POST /api/auth/password-reset/request` **не раскрывает** наличие учётки (единый текст ответа); при существующей активной учётке шлёт шестизначный код на почту. `verify` / `confirm` — с rate limit по IP. `confirm` задаёт новый логин и пароль и снимает `must_change_password`. Коды — `org_password_reset` (хеш, 15 минут, один раз). SMTP: `SMTP_*`. Миграция: `077_org_password_reset.sql`.
+
+## security_event — журнал безопасности
+
+Только добавление записей. API удаления нет. Хранение не короче 12 месяцев (УЗ-4, регистрация событий). Миграция: `101_security_event.sql`.
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| `id` | bigserial | PK |
+| `created_at` | timestamptz | Время события |
+| `event_type` | varchar(64) | `login_success`, `login_failed`, `login_locked`, `logout`, `password_changed` |
+| `outcome` | varchar(32) | `success`, `failure`, `locked` |
+| `login` | varchar(255) | Логин в нижнем регистре. Пароль не пишется |
+| `org_user_id` | bigint | Учётка, если это `org_user` |
+| `client_ip` | varchar(64) | Адрес клиента (`X-Forwarded-For` или адрес соединения) |
+| `detail` | text | Короткое описание без секретов |
+
+Три события `login_failed` после последнего успешного входа или прошлой блокировки создают `login_locked` на 5 минут.
 
 ## org_password_reset — коды сброса пароля
 

@@ -9,6 +9,7 @@ from app.db import SessionLocal
 from app.http_auth import auth_attempts
 from app.org_models import ORG_USER_ROLE_ADMIN, ORG_USER_ROLE_SUPERADMIN
 from app.org_service import find_org_user_by_email, verify_org_user_password
+from app.security_audit import ensure_login_allowed, record_login_failure, record_login_success
 from app.schemas import AuthLoginOut
 from app.tfs_auth import TfsAuth, build_tfs_auth
 from app.tfs_client import TfsClient
@@ -85,6 +86,7 @@ async def login_with_app_user(
     *,
     username: str,
     password: str,
+    client_ip: str = "unknown",
     base_url: str | None = None,
     project: str | None = None,
     project_id: str | None = None,
@@ -103,9 +105,11 @@ async def login_with_app_user(
 
     db = SessionLocal()
     try:
+        ensure_login_allowed(db, login)
         org_user = find_org_user_by_email(db, login)
         if org_user is not None:
             if not verify_org_user_password(org_user, password):
+                record_login_failure(db, login=login, org_user_id=org_user.id, client_ip=client_ip)
                 raise HTTPException(status_code=401, detail="Неверный логин или пароль.")
             from app.org_models import ORG_USER_STATUS_ACTIVE
 
@@ -131,6 +135,7 @@ async def login_with_app_user(
             elif verify_app_user(users, login, password):
                 app_role = FULL_APP_ROLE
             else:
+                record_login_failure(db, login=login, org_user_id=None, client_ip=client_ip)
                 raise HTTPException(status_code=401, detail="Неверный логин или пароль.")
         from app.maintenance import raise_if_login_blocked
 
@@ -142,6 +147,7 @@ async def login_with_app_user(
                 "org_user_role": org_user_role,
             },
         )
+        record_login_success(db, login=app_login, org_user_id=org_user_id, client_ip=client_ip)
     finally:
         db.close()
 

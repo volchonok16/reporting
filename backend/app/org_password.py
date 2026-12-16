@@ -8,6 +8,14 @@ def hash_password(password: str) -> str:
     return f"pbkdf2_sha256${salt}${digest.hex()}"
 
 
+def password_policy_error(password: str) -> str | None:
+    """УЗ-4 I.10: длина и состав. Срок жизни задаёт must_change_password, не эта проверка."""
+    value = password or ""
+    if len(value) < 8 or not any(ch.isalpha() for ch in value) or not any(ch.isdigit() for ch in value):
+        return "Пароль должен быть не короче 8 символов и содержать букву и цифру."
+    return None
+
+
 def verify_password(password: str, stored: str) -> bool:
     if not stored.startswith("pbkdf2_sha256$"):
         return False

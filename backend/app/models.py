@@ -16,6 +16,21 @@ class AuthSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class SecurityEvent(Base):
+    """Журнал безопасности. Приложение только добавляет строки."""
+
+    __tablename__ = "security_event"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    login: Mapped[str | None] = mapped_column(String(255))
+    org_user_id: Mapped[int | None] = mapped_column(BigInteger)
+    client_ip: Mapped[str | None] = mapped_column(String(64))
+    detail: Mapped[str | None] = mapped_column(Text)
+
+
 class AppMaintenance(Base):
     """Singleton (id=1): режим обслуживания и сообщение пользователям."""
 

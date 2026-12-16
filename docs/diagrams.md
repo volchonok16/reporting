@@ -195,6 +195,12 @@ erDiagram
         varchar id PK
         jsonb payload
     }
+    security_event {
+        bigint id PK
+        varchar event_type
+        varchar login
+        varchar client_ip
+    }
 
     task {
         bigint id PK

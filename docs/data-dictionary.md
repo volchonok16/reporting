@@ -197,6 +197,22 @@
 | expires_at | timestamptz | Срок действия |
 | consumed_at | timestamptz | Использование или отмена (`077`) |
 
+## security_event — журнал безопасности
+
+Миграция `101`. Пароль в журнал не пишется. Удаления через API нет.
+
+| Поле | Тип | Описание |
+|------|-----|----------|
+| event_type | varchar(64) | `login_success`, `login_failed`, `login_locked`, `logout`, `password_changed` |
+| outcome | varchar(32) | `success`, `failure`, `locked` |
+| login | varchar(255) | Логин |
+| org_user_id | bigint | Учётка, если есть |
+| client_ip | varchar(64) | IP клиента |
+| detail | text | Описание без секретов |
+| created_at | timestamptz | Время |
+
+Три `login_failed` блокируют логин на 5 минут.
+
 ## auth_session — сессия веб-приложения
 
 | Колонка | Тип | Описание |

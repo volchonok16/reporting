@@ -32,7 +32,7 @@ from app.boards import (
 )
 from app.dogtags_routes import router as dogtags_router
 from app.config import settings
-from app.db import close_db_session, ensure_startup_schema, get_db, purge_stale_b2b_audit_records
+from app.db import SessionLocal, close_db_session, ensure_startup_schema, get_db, purge_stale_b2b_audit_records
 from app.org_models import OrgUser
 from app.org_photo_service import photo_public_url
 from app.org_service import get_employee_for_org_user
@@ -571,9 +571,11 @@ async def auth_login(payload: TfsAuthIn, request: Request) -> AuthLoginOut:
     if (payload.pat or "").strip():
         raise HTTPException(status_code=400, detail="Вход по PAT-токену отключён. Используйте логин и пароль.")
 
+    from app.security_audit import client_ip as request_client_ip
+
     username = (payload.username or "").strip()
     password = payload.password or ""
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = request_client_ip(request)
 
     if username and password:
         if not login_by_ip.allow(client_ip) or not login_by_user.allow(username.casefold()):
@@ -581,6 +583,7 @@ async def auth_login(payload: TfsAuthIn, request: Request) -> AuthLoginOut:
         result = await login_with_app_user(
             username=username,
             password=password,
+            client_ip=client_ip,
             base_url=payload.baseUrl,
             project=payload.project,
             project_id=payload.projectId,
@@ -647,8 +650,26 @@ def auth_password_reset_confirm(
 
 
 @app.post("/api/auth/logout")
-def auth_logout(x_session_id: str | None = Header(default=None, alias="X-Session-Id")) -> dict[str, bool]:
+def auth_logout(
+    request: Request,
+    x_session_id: str | None = Header(default=None, alias="X-Session-Id"),
+) -> dict[str, bool]:
+    from app.security_audit import client_ip as request_client_ip
+    from app.security_audit import record_logout
+
+    _, meta = get_session_with_meta(x_session_id)
     delete_session(x_session_id)
+    db = SessionLocal()
+    try:
+        org_user_id = meta.get("org_user_id")
+        record_logout(
+            db,
+            login=meta.get("app_login"),
+            org_user_id=int(org_user_id) if isinstance(org_user_id, int) else None,
+            client_ip=request_client_ip(request),
+        )
+    finally:
+        db.close()
     return {"ok": True}
 
 
