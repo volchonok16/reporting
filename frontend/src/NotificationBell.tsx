@@ -30,6 +30,7 @@ type NotificationBellProps = {
 }
 
 type Audience = 'all' | 'users' | 'departments'
+type InboxFilter = 'all' | 'unread'
 
 const UNREAD_POLL_MS = 30000
 const POPUP_POLL_MS = 3000
@@ -48,6 +49,7 @@ function formatWhen(value: string): string {
 export default function NotificationBell({ canManageOrg, enabled }: NotificationBellProps) {
   const [open, setOpen] = useState(false)
   const [composeOpen, setComposeOpen] = useState(false)
+  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all')
   const [items, setItems] = useState<AppNotification[]>([])
   const [unread, setUnread] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -114,22 +116,20 @@ export default function NotificationBell({ canManageOrg, enabled }: Notification
     if (!enabled) return
     setLoading(true)
     try {
-      const data = await getJson<AppNotification[]>('/api/notifications?limit=40&unreadOnly=true')
+      const unreadOnly = inboxFilter === 'unread'
+      const data = await getJson<AppNotification[]>(
+        `/api/notifications?limit=100${unreadOnly ? '&unreadOnly=true' : ''}`,
+      )
       setItems(data)
-      const unreadIds = new Set(data.filter((item) => !item.isRead).map((item) => item.id))
-      for (const id of unreadIds) {
-        if (!knownUnreadIdsRef.current.has(id)) {
-          knownUnreadIdsRef.current.add(id)
-        }
+      for (const item of data) {
+        if (!item.isRead) knownUnreadIdsRef.current.add(item.id)
       }
-      setUnread(data.length)
-      lastUnreadRef.current = data.length
     } catch (err) {
       notifyProblem(err, 'Не удалось загрузить уведомления')
     } finally {
       setLoading(false)
     }
-  }, [enabled])
+  }, [enabled, inboxFilter])
 
   useEffect(() => {
     if (!enabled) {
@@ -170,6 +170,10 @@ export default function NotificationBell({ canManageOrg, enabled }: Notification
   }, [open, enabled, loadInbox])
 
   useEffect(() => {
+    if (!open) setInboxFilter('all')
+  }, [open])
+
+  useEffect(() => {
     if (!open) return
     const onPointerDown = (event: MouseEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) {
@@ -199,7 +203,11 @@ export default function NotificationBell({ canManageOrg, enabled }: Notification
     if (item.isRead) return
     try {
       const updated = await postJson<AppNotification>(`/api/notifications/${item.id}/read`, {})
-      setItems((current) => current.filter((row) => row.id !== updated.id))
+      setItems((current) =>
+        inboxFilter === 'unread'
+          ? current.filter((row) => row.id !== updated.id)
+          : current.map((row) => (row.id === updated.id ? updated : row)),
+      )
       setUnread((count) => Math.max(0, count - 1))
       lastUnreadRef.current = Math.max(0, lastUnreadRef.current - 1)
       knownUnreadIdsRef.current.delete(updated.id)
@@ -218,7 +226,11 @@ export default function NotificationBell({ canManageOrg, enabled }: Notification
     }
     try {
       await postJson<AppNotification>(`/api/notifications/${current.id}/read`, {})
-      setItems((rows) => rows.filter((row) => row.id !== current.id))
+      setItems((rows) =>
+        inboxFilter === 'unread'
+          ? rows.filter((row) => row.id !== current.id)
+          : rows.map((row) => (row.id === current.id ? { ...row, isRead: true } : row)),
+      )
       setUnread((count) => Math.max(0, count - 1))
       lastUnreadRef.current = Math.max(0, lastUnreadRef.current - 1)
       knownUnreadIdsRef.current.delete(current.id)
@@ -230,10 +242,14 @@ export default function NotificationBell({ canManageOrg, enabled }: Notification
   const markAll = async () => {
     try {
       await postJson<{ updated: number }>('/api/notifications/read-all', {})
-      setItems([])
       setUnread(0)
       lastUnreadRef.current = 0
       knownUnreadIdsRef.current = new Set()
+      if (inboxFilter === 'unread') {
+        setItems([])
+      } else {
+        void loadInbox()
+      }
     } catch (err) {
       notifyProblem(err, 'Не удалось отметить все прочитанными')
     }
@@ -336,10 +352,30 @@ export default function NotificationBell({ canManageOrg, enabled }: Notification
                 ) : null}
               </div>
             </div>
+            <div className="notification-bell-filters" role="group" aria-label="Какие уведомления показать">
+              <button
+                type="button"
+                className={`notification-bell-filter${inboxFilter === 'all' ? ' is-selected' : ''}`}
+                aria-pressed={inboxFilter === 'all'}
+                onClick={() => setInboxFilter('all')}
+              >
+                Все
+              </button>
+              <button
+                type="button"
+                className={`notification-bell-filter${inboxFilter === 'unread' ? ' is-selected' : ''}`}
+                aria-pressed={inboxFilter === 'unread'}
+                onClick={() => setInboxFilter('unread')}
+              >
+                Непрочитанные
+              </button>
+            </div>
             <div className="notification-bell-list">
               {loading && items.length === 0 ? <p className="notification-bell-empty">Загрузка…</p> : null}
               {!loading && items.length === 0 ? (
-                <p className="notification-bell-empty">Нет непрочитанных</p>
+                <p className="notification-bell-empty">
+                  {inboxFilter === 'unread' ? 'Нет непрочитанных' : 'Нет уведомлений'}
+                </p>
               ) : null}
               {items.map((item) => (
                 <button

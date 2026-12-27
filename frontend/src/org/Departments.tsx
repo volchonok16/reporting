@@ -168,7 +168,7 @@ const EMPTY_EMPLOYEE = {
   hideFromPyramid: false,
   allowedPageKeys: [] as string[],
   createUserAccount: true,
-  userPassword: '12345678',
+  userPassword: '',
   userMustChangePassword: true,
   userIsAdmin: false,
   userIsSuperAdmin: false,
@@ -177,6 +177,14 @@ const EMPTY_EMPLOYEE = {
   userCanExportZni: false,
   userPlanningAccess: false,
   vacationOverlapEmployeeIds: [] as number[],
+}
+
+const EMPLOYEE_PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+
+function generateEmployeePassword(): string {
+  const bytes = new Uint8Array(12)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (byte) => EMPLOYEE_PASSWORD_ALPHABET[byte % EMPLOYEE_PASSWORD_ALPHABET.length]).join('')
 }
 
 const EMPTY_DEPARTMENT = {
@@ -760,6 +768,10 @@ export default function Departments({
       let employeeId = editingEmployeeId
       if (editingEmployeeId) {
         const resetPassword = employeeForm.userPassword.trim()
+        if (resetPassword === '12345678') {
+          notifyWarning('Стандартный пароль 12345678 больше не используется. Сгенерируйте новый пароль.')
+          return
+        }
         await patchJson(`/api/org/employees/${employeeApiRefFromId(employeeById, editingEmployeeId)}`, {
           fullName: body.fullName,
           email: body.email,
@@ -1779,7 +1791,7 @@ export default function Departments({
                   <section className="org-form-section">
                     <h4>Учётная запись</h4>
                     <p className="org-hint">
-                      Учётная запись создаётся автоматически. Стартовый пароль: <strong>12345678</strong>.
+                      Учётная запись создаётся автоматически. Пароль генерируется и отправляется на email сотрудника.
                     </p>
                     <label className="org-checkbox">
                       <input
@@ -1937,33 +1949,29 @@ export default function Departments({
                         Новый пароль (сброс)
                         <div className="org-password-reset-actions">
                           <input
-                            type="password"
+                            type="text"
+                            autoComplete="new-password"
                             placeholder="Необязательно"
                             value={employeeForm.userPassword}
                             onChange={(e) => {
-                              const next = e.target.value
                               setEmployeeForm({
                                 ...employeeForm,
-                                userPassword: next,
-                                userMustChangePassword:
-                                  next.trim() === '12345678'
-                                    ? true
-                                    : employeeForm.userMustChangePassword,
+                                userPassword: e.target.value,
                               })
                             }}
                           />
                           <button
                             type="button"
-                            className="btn-ghost"
+                            className="btn-secondary"
                             onClick={() =>
                               setEmployeeForm({
                                 ...employeeForm,
-                                userPassword: '12345678',
+                                userPassword: generateEmployeePassword(),
                                 userMustChangePassword: true,
                               })
                             }
                           >
-                            Сбросить на 12345678
+                            Сгенерировать пароль
                           </button>
                         </div>
                       </label>

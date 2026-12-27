@@ -473,6 +473,41 @@ body {
   padding: 4px 8px;
 }
 
+.notification-bell-filters {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px 0;
+}
+
+.notification-bell-filter {
+  box-sizing: border-box;
+  min-height: var(--btn-height);
+  height: var(--btn-height);
+  padding: 0 var(--btn-pad-x);
+  border: 2px solid var(--text-primary);
+  border-radius: var(--radius-full);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-family: 'T2 Rooftop', system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: var(--btn-font-weight);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.notification-bell-filter:hover:not(.is-selected) {
+  background: var(--text-primary);
+  color: var(--surface-1);
+}
+
+.notification-bell-filter.is-selected,
+.notification-bell-filter.is-selected:hover {
+  border-color: #16d5df;
+  background: #16d5df;
+  color: #000;
+}
+
 .notification-bell-list {
   overflow: auto;
   padding: 8px;

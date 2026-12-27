@@ -365,6 +365,7 @@ def _create_org_user(
         raise HTTPException(status_code=400, detail="Пользователь с таким email уже существует.")
     if len(password) < 8:
         raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
+    _reject_temporary_password(password)
     user = OrgUser(
         email=normalized,
         password_hash=hash_password(password),
@@ -680,6 +681,7 @@ def update_employee(
     if data.userPassword and emp.user:
         if len(data.userPassword) < 8:
             raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
+        _reject_temporary_password(data.userPassword)
         emp.user.password_hash = hash_password(data.userPassword)
         # Обязательная смена только при сбросе/задании пароля (не при обычном PATCH карточки).
         emp.user.must_change_password = _must_change_for_password(
@@ -693,6 +695,7 @@ def update_employee(
             )
         if len(data.userPassword) < 8:
             raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
+        _reject_temporary_password(data.userPassword)
         user = _create_org_user(
             db,
             email=emp.email,
@@ -1269,6 +1272,7 @@ def update_org_user_account(db: Session, user_id: int, data: OrgUserUpdateIn) ->
     if data.password:
         if len(data.password) < 8:
             raise HTTPException(status_code=400, detail="Пароль должен быть не короче 8 символов.")
+        _reject_temporary_password(data.password)
         user.password_hash = hash_password(data.password)
         user.must_change_password = _must_change_for_password(
             data.password, force=data.mustChangePassword
